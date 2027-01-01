@@ -59,12 +59,11 @@ data class GameEngineState(
     val dynamicRecoilEnabled: Boolean = true,
     /** Periodically re-applies triggers & LEDs every 900ms so in-game rumble/signals cannot reset them! */
     val antiOverwriteGuard: Boolean = true,
-    /** Automatically detects D-Pad weapon switches in Tomb Raider via BT getReport or HUD Vision */
-    val hudVisionEnabled: Boolean = true,
+    /** Live MediaProjection HUD Vision running (zero gamepad interference!) */
+    val hudVisionActive: Boolean = false,
     /** Optional fallback: Create (Share) button cycles weapons (disabled by default since Create opens the Map in Tomb Raider) */
     val createCyclesWeapon: Boolean = false,
-    val btInputPollActive: Boolean = false,
-    val dpadTrackerStatus: String = "Ожидание...",
+    val dpadTrackerStatus: String = "Выкл (нажми HUD Vision)",
     val activeGame: DynamicGameProfile? = null,
     val activeWeapon: GameWeaponPreset? = null,
     val torchFlameEnabled: Boolean = false,
@@ -161,21 +160,11 @@ object GameProfileEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var keepAliveJob: Job? = null
-    private var btInputPollJob: Job? = null
     private var torchJob: Job? = null
     private var recoilJob: Job? = null
     private var rifleAutoJob: Job? = null
     private var r2Held = false
     private var lastL1DownMs = 0L
-
-    @Volatile
-    private var btReportsReceived = 0
-
-    @Volatile
-    private var lastBtDpadDir = -1
-
-    @Volatile
-    private var lastBtR2Pressed = false
 
     @Volatile
     private var appContext: Context? = null
@@ -220,119 +209,23 @@ object GameProfileEngine {
         _state.value = _state.value.copy(createCyclesWeapon = enabled)
     }
 
-    fun setHudVisionEnabled(enabled: Boolean) {
-        _state.value = _state.value.copy(hudVisionEnabled = enabled)
-    }
-
-    fun setDpadTrackerStatus(status: String) {
-        if (_state.value.dpadTrackerStatus != status) {
-            _state.value = _state.value.copy(dpadTrackerStatus = status)
-        }
+    fun setHudVisionActive(active: Boolean, statusText: String = if (active) "HUD Vision ✓" else "Выкл") {
+        _state.value = _state.value.copy(
+            hudVisionActive = active,
+            dpadTrackerStatus = statusText
+        )
     }
 
     /**
-     * Engine #2 callback: called by DsxGameEngineService when Tomb Raider's D-Pad Weapon Cross
-     * or 4-slot weapon bar reveals a different active weapon on screen!
+     * Called by DsxForegroundService (MediaProjection VirtualDisplay) when Tomb Raider's
+     * D-Pad Weapon Cross or 4-slot weapon bar reveals a different active weapon on screen!
      */
     fun onHudDetectedWeapon(weaponId: String) {
         val game = _state.value.activeGame ?: return
         if (_state.value.activeWeapon?.id == weaponId) return
         val weapon = game.weapons.firstOrNull { it.id == weaponId } ?: return
-        DsxRuntime.shizukuBridge.log("HUD Vision: обнаружено оружие → ${weapon.name} (${weapon.dpadHint})")
+        DsxRuntime.shizukuBridge.log("HUD Vision: оружие → ${weapon.name} (${weapon.dpadHint})")
         selectWeapon(weapon, withEquipTick = true)
-    }
-
-    /**
-     * Engine #1 callback: parses raw DualSense Bluetooth Input Report (0x31 78B or 0x01 10B)
-     * received via ACTION_REPORT broadcast for real 22 Hz hardware D-Pad & analog R2 in ANY game!
-     */
-    fun onHardwareBtInputReport(report: ByteArray) {
-        val game = _state.value.activeGame ?: return
-        if (report.size < 10) return
-
-        val reportId = report[0].toInt() and 0xFF
-        val buttons0: Int
-        val r2Analog: Int
-        when {
-            reportId == 0x31 && report.size >= 11 -> {
-                // DualSense BT 0x31: [0]=0x31, [1]=tag, [2..5]=sticks, [6]=L2, [7]=R2, [8]=seq, [9]=buttons0
-                r2Analog = report[7].toInt() and 0xFF
-                buttons0 = report[9].toInt() and 0xFF
-            }
-            reportId == 0x01 && report.size >= 10 -> {
-                // DualSense BT basic 0x01: [0]=0x01, [1..4]=sticks, [5]=buttons0, [8]=L2, [9]=R2
-                buttons0 = report[5].toInt() and 0xFF
-                r2Analog = report[9].toInt() and 0xFF
-            }
-            else -> return
-        }
-
-        btReportsReceived++
-        if (!_state.value.btInputPollActive) {
-            _state.value = _state.value.copy(
-                btInputPollActive = true,
-                dpadTrackerStatus = "BT HID 22 Гц ✓"
-            )
-            DsxRuntime.shizukuBridge.log("Engine #1 активен: прямой приём D-Pad/R2 через Bluetooth getReport!")
-        }
-
-        val dpad = buttons0 and 0x0F // 0=Up, 2=Right, 4=Down, 6=Left, 8+=Neutral
-        if (dpad != lastBtDpadDir) {
-            lastBtDpadDir = dpad
-            val keyCode = when (dpad) {
-                0 -> KeyEvent.KEYCODE_DPAD_UP
-                2 -> KeyEvent.KEYCODE_DPAD_RIGHT
-                4 -> KeyEvent.KEYCODE_DPAD_DOWN
-                6 -> KeyEvent.KEYCODE_DPAD_LEFT
-                else -> null
-            }
-            if (keyCode != null) {
-                onGamepadKeyEvent(keyCode, true)
-            }
-        }
-
-        // Also mirror real analog R2 pull threshold (> 45%) for Bowstring tension/release & recoil!
-        val r2Now = r2Analog > 115
-        if (r2Now != lastBtR2Pressed) {
-            lastBtR2Pressed = r2Now
-            onGamepadKeyEvent(KeyEvent.KEYCODE_BUTTON_R2, r2Now)
-        }
-    }
-
-    private fun startBtInputPollProbe() {
-        btInputPollJob?.cancel()
-        btReportsReceived = 0
-        lastBtDpadDir = -1
-        lastBtR2Pressed = false
-        _state.value = _state.value.copy(btInputPollActive = false, dpadTrackerStatus = "Проверка BT/HUD...")
-
-        DsxRuntime.shizukuBridge.setIncomingInputReportListener { bytes ->
-            onHardwareBtInputReport(bytes)
-        }
-
-        btInputPollJob = scope.launch {
-            var probes = 0
-            while (isActive && _state.value.activeGame != null) {
-                val dev = DsxRuntime.controllerManager.deviceInfo.value.bluetoothDevice
-                if (dev != null && DsxRuntime.shizukuBridge.status.value.hidHostBound) {
-                    val reportId: Byte = if (probes % 2 == 0 || btReportsReceived > 0) 0x31 else 0x01
-                    val bufSize = if (reportId == 0x31.toByte()) 78 else 64
-                    DsxRuntime.shizukuBridge.requestInputReportSilent(dev, reportId, bufSize)
-                    probes++
-                    // If OriginOS doesn't deliver ACTION_REPORT after 6 probes (~350 ms), stop polling BT
-                    // so we waste ZERO Bluetooth bandwidth and seamlessly use Engine #2 (HUD Vision)!
-                    if (probes >= 6 && btReportsReceived == 0) {
-                        _state.value = _state.value.copy(
-                            btInputPollActive = false,
-                            dpadTrackerStatus = if (_state.value.hudVisionEnabled) "HUD Vision (Tomb Raider)" else "Только кнопки/HUD"
-                        )
-                        DsxRuntime.shizukuBridge.log("BT getReport не присылает отчёты — активен HUD Vision для D-Pad Tomb Raider")
-                        break
-                    }
-                }
-                delay(45)
-            }
-        }
     }
 
     fun onForegroundAppChanged(packageName: String) {
@@ -374,15 +267,12 @@ object GameProfileEngine {
         if (_state.value.antiOverwriteGuard) {
             ensureKeepAliveLoop()
         }
-        startBtInputPollProbe()
     }
 
     fun deactivateGame() {
         keepAliveJob?.cancel()
         keepAliveJob = null
-        btInputPollJob?.cancel()
-        btInputPollJob = null
-        DsxRuntime.shizukuBridge.setIncomingInputReportListener(null)
+        appContext?.let { DsxForegroundService.stopHudVision(it) }
         stopTorchFlame()
         rifleAutoJob?.cancel()
         recoilJob?.cancel()
@@ -392,7 +282,7 @@ object GameProfileEngine {
         _state.value = _state.value.copy(
             activeGame = null,
             activeWeapon = null,
-            btInputPollActive = false,
+            hudVisionActive = false,
             dpadTrackerStatus = "Выкл",
             torchFlameEnabled = false,
             survivalInstinctActive = false,

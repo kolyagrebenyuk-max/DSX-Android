@@ -96,6 +96,7 @@ import com.dsx.android.data.DsxProfile
 import com.dsx.android.data.DsxRuntime
 import com.dsx.android.data.DsxSettings
 import com.dsx.android.data.LightbarAnimationMode
+import com.dsx.android.data.OnboardingPrefs
 import com.dsx.android.data.ProfileCategory
 import com.dsx.android.game.GameProfileEngine
 import com.dsx.android.game.GameProfilesCatalog
@@ -133,6 +134,7 @@ import kotlin.math.roundToInt
 fun DsxMainScreen(
     onRequestPermissions: () -> Unit,
     onRequestAudioHaptics: () -> Unit,
+    onRequestHudVision: () -> Unit = {},
     onPickAudioFile: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -146,6 +148,21 @@ fun DsxMainScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var onboardingDone by remember { mutableStateOf(OnboardingPrefs.isCompleted(context)) }
+    var launchReplayDemo by remember { mutableStateOf(false) }
+
+    if (!onboardingDone || launchReplayDemo) {
+        FirstRunExperienceRoot(
+            startDirectlyInDemo = launchReplayDemo,
+            onRequestRuntimePermissions = onRequestPermissions,
+            onFinishAll = {
+                OnboardingPrefs.setCompleted(context, true)
+                onboardingDone = true
+                launchReplayDemo = false
+            }
+        )
+        return
+    }
 
     val navItems = remember {
         listOf(
@@ -222,6 +239,7 @@ fun DsxMainScreen(
                             profiles = profiles,
                             activeProfileId = activeProfileId,
                             gamepadInput = gamepadInput,
+                            onRequestHudVision = onRequestHudVision,
                             onOpenSaveDialog = { showSaveDialog = true }
                         )
                         1 -> TriggersTab(
@@ -250,7 +268,13 @@ fun DsxMainScreen(
                             deviceInfo = deviceInfo,
                             shizukuStatus = shizukuStatus,
                             settings = settings,
-                            gamepadInput = gamepadInput
+                            gamepadInput = gamepadInput,
+                            onLaunchAstroDemo = { launchReplayDemo = true },
+                            onRestartSetupWizard = {
+                                OnboardingPrefs.setCompleted(context, false)
+                                onboardingDone = false
+                                launchReplayDemo = false
+                            }
                         )
                     }
                 }
@@ -366,6 +390,7 @@ private fun ProfilesTab(
     profiles: List<DsxProfile>,
     activeProfileId: String?,
     gamepadInput: GamepadInputState,
+    onRequestHudVision: () -> Unit,
     onOpenSaveDialog: () -> Unit
 ) {
     var showGamesSection by remember { mutableStateOf(true) }
@@ -571,13 +596,25 @@ private fun ProfilesTab(
                 Text("Эффекты погружения Tomb Raider", color = Ps5TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
 
-                Ps5SwitchRow(
-                    title = "👁️ Авто-D-Pad в Tomb Raider (BT + HUD Vision)",
-                    subtitle = "Автоматически видит смену оружия по крестовине ↑↓←→ прямо внутри игры без лагов!",
-                    checked = gameState.hudVisionEnabled,
-                    onCheckedChange = { GameProfileEngine.setHudVisionEnabled(it) }
+                Ps5PrimaryPillButton(
+                    text = if (gameState.hudVisionActive) "Выключить авто-D-Pad (HUD Vision)" else "👁️ Авто-D-Pad в Tomb Raider (HUD Vision)",
+                    isDanger = gameState.hudVisionActive,
+                    onClick = {
+                        if (gameState.hudVisionActive) {
+                            DsxForegroundService.stopHudVision(context)
+                        } else {
+                            if (!trActive) GameProfileEngine.activateGame(tr)
+                            onRequestHudVision()
+                        }
+                    }
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Безопасно для геймпада: работает через MediaProjection (4 FPS), автоматически ловит ↑↓←→ прямо в Tomb Raider — даже без Спец. возможностей!",
+                    color = Ps5TextSecondary,
+                    fontSize = 10.sp
+                )
+                Spacer(Modifier.height(8.dp))
                 Ps5SwitchRow(
                     title = "🛡️ Анти-сброс курков (Keep-Alive 900 мс)",
                     subtitle = "Удерживает курки и RGB поверх сигналов игры (не дёргает курок при нажатом R2)",
@@ -1651,7 +1688,9 @@ private fun DiagnosticsTab(
     deviceInfo: DualSenseDeviceInfo,
     shizukuStatus: ShizukuBridgeStatus,
     settings: DsxSettings,
-    gamepadInput: GamepadInputState
+    gamepadInput: GamepadInputState,
+    onLaunchAstroDemo: () -> Unit = {},
+    onRestartSetupWizard: () -> Unit = {}
 ) {
     val gameState by GameProfileEngine.state.collectAsState()
     val powerManager = remember(context) { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
@@ -1663,6 +1702,29 @@ private fun DiagnosticsTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Replay Astro's Playroom Controller Demo or First-Run Setup Wizard anytime!
+        Ps5GlassCard(focused = true, paddingDp = 12) {
+            Text("Интерактивное демо DualSense", color = Ps5TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Повтори полную презентацию DualSense в стиле Astro's Playroom (кнопки, курки, гироскоп-боты, ветряк-микрофон, HD-поверхности и запуск Astro!)",
+                color = Ps5TextSecondary,
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Ps5PrimaryPillButton(
+                    text = "🎮 Astro Demo",
+                    modifier = Modifier.weight(1f),
+                    onClick = onLaunchAstroDemo
+                )
+                Ps5SecondaryPillButton(
+                    text = "Мастер настройки",
+                    modifier = Modifier.weight(1f),
+                    onClick = onRestartSetupWizard
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             Ps5GlassCard(modifier = Modifier.weight(1f), paddingDp = 12) {
                 Text("Батарея", color = Ps5TextSecondary, fontSize = 11.sp)

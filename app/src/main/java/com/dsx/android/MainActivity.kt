@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import com.dsx.android.controller.BluetoothAudioHub
 import com.dsx.android.data.DsxRuntime
+import com.dsx.android.data.OnboardingPrefs
 import com.dsx.android.game.GameProfileEngine
 import com.dsx.android.service.DsxForegroundService
 import com.dsx.android.service.DsxGameEngineService
@@ -42,6 +43,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val hudVisionProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            DsxForegroundService.startHudVision(this, result.resultCode, data)
+        } else {
+            DsxRuntime.shizukuBridge.log("Пользователь отменил захват экрана для HUD Vision")
+        }
+    }
+
     private val audioFilePickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -53,13 +65,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DsxRuntime.init(applicationContext)
-        requestRequiredPermissions()
+        if (OnboardingPrefs.isCompleted(this)) {
+            requestRequiredPermissions()
+        }
 
         setContent {
             DsxTheme {
                 DsxMainScreen(
                     onRequestPermissions = { requestRequiredPermissions() },
                     onRequestAudioHaptics = { launchAudioHapticsConsent() },
+                    onRequestHudVision = { launchHudVisionConsent() },
                     onPickAudioFile = { audioFilePickerLauncher.launch(arrayOf("audio/*")) }
                 )
             }
@@ -260,5 +275,10 @@ class MainActivity : ComponentActivity() {
     private fun launchAudioHapticsConsent() {
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+
+    private fun launchHudVisionConsent() {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        hudVisionProjectionLauncher.launch(mpm.createScreenCaptureIntent())
     }
 }

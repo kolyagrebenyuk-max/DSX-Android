@@ -38,6 +38,14 @@ enum class BtSoundEffect(val titleRu: String, val descRu: String, val durationPa
     SIREN("Тревога", "Пульсирующая сирена", 130)
 }
 
+enum class AstroSoundCue(val packets: Int) {
+    BUTTON_POP(16),
+    TRIGGER_SNAP(20),
+    BOT_CLINK(14),
+    STAGE_CLEAR(42),
+    ASTRO_LAUNCH(95)
+}
+
 data class BtAudioHubState(
     val activeSoundEffect: BtSoundEffect? = null,
     val intercomActive: Boolean = false,
@@ -74,6 +82,84 @@ object BluetoothAudioHub {
         _state.value = BtAudioHubState()
         if (wasIntercom) {
             runCatching { DsxForegroundService.setIntercomActive(DsxRuntime.appContext, false) }
+        }
+    }
+
+    /**
+     * Plays ultra-snappy Astro's Playroom style chimes, clicks & fanfares straight out of
+     * the DualSense built-in Bluetooth speaker (Report 0x36 Opus + synchronized 3 kHz haptics)!
+     */
+    fun playAstroCue(cue: AstroSoundCue, pitchShift: Double = 1.0) {
+        val dev = DsxRuntime.controllerManager.deviceInfo.value.bluetoothDevice ?: return
+        if (!DsxRuntime.shizukuBridge.status.value.hidHostBound) return
+        if (_state.value.intercomActive || _state.value.filePlaying) return
+
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            BluetoothSpeaker0x36Engine.sendSpeakerSetup0x31()
+            delay(18)
+
+            val pcm512 = ShortArray(BLOCK_FRAMES * 2)
+            val hap64 = ByteArray(64)
+            var sampleIdx = 0L
+            var nextDeadlineNs = System.nanoTime()
+
+            try {
+                for (pkt in 0 until cue.packets) {
+                    if (!isActive) break
+                    val progress = pkt.toFloat() / cue.packets.toFloat()
+                    for (i in 0 until BLOCK_FRAMES) {
+                        val t = sampleIdx.toDouble() / TARGET_RATE
+                        val v = when (cue) {
+                            AstroSoundCue.BUTTON_POP -> {
+                                val f = (660.0 + 420.0 * progress) * pitchShift
+                                sin(2.0 * PI * f * t) * exp(-14.0 * t) * 0.72
+                            }
+                            AstroSoundCue.TRIGGER_SNAP -> {
+                                val click = if (t < 0.045) (Random.nextDouble() * 1.4 - 0.7) * exp(-60.0 * t) else 0.0
+                                val spring = sin(2.0 * PI * (320.0 + 540.0 * progress) * t) * exp(-10.0 * t) * 0.65
+                                (click + spring).coerceIn(-0.95, 0.95)
+                            }
+                            AstroSoundCue.BOT_CLINK -> {
+                                val f = (1180.0 * pitchShift)
+                                (sin(2.0 * PI * f * t) * 0.55 + sin(2.0 * PI * f * 1.5 * t) * 0.30) * exp(-18.0 * t)
+                            }
+                            AstroSoundCue.STAGE_CLEAR -> {
+                                val f = when {
+                                    progress < 0.33f -> 587.33 // D5
+                                    progress < 0.66f -> 739.99 // F#5
+                                    else -> 880.00             // A5
+                                }
+                                (sin(2.0 * PI * f * t) * 0.6 + sin(2.0 * PI * f * 2.0 * t) * 0.18) * (1.0 - progress * 0.6)
+                            }
+                            AstroSoundCue.ASTRO_LAUNCH -> {
+                                val f = when {
+                                    progress < 0.22f -> 523.25 // C5
+                                    progress < 0.44f -> 659.25 // E5
+                                    progress < 0.66f -> 783.99 // G5
+                                    else -> 1046.50            // C6
+                                }
+                                val env = (1.0 - (progress - 0.75).coerceAtLeast(0.0) / 0.25).coerceIn(0.0, 1.0)
+                                (sin(2.0 * PI * f * t) * 0.58 + sin(2.0 * PI * f * 1.5 * t) * 0.22) * env
+                            }
+                        }
+                        val sample = (v * 1.15 * Short.MAX_VALUE)
+                            .toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        pcm512[i * 2] = sample
+                        pcm512[i * 2 + 1] = sample
+                        sampleIdx++
+                    }
+
+                    fillHapticsFrom512(pcm512, hap64, DsxRuntime.settings.value.hdMasterStrength * 0.9f)
+                    BluetoothSpeaker0x36Engine.sendLive512StereoFrame(pcm512, hap64, logFirstPacket = false)
+
+                    nextDeadlineNs += PACKET_INTERVAL_NS
+                    val waitMs = (nextDeadlineNs - System.nanoTime()) / 1_000_000L
+                    if (waitMs > 0) delay(waitMs) else nextDeadlineNs = System.nanoTime()
+                }
+            } finally {
+                flushSilence()
+            }
         }
     }
 

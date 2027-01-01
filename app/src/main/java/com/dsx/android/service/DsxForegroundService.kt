@@ -13,10 +13,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -35,6 +39,7 @@ import com.dsx.android.controller.WaveHaptics0x32Engine
 import com.dsx.android.data.DsxRuntime
 import com.dsx.android.data.LightbarAnimationMode
 import com.dsx.android.game.GameProfileEngine
+import com.dsx.android.game.TombRaiderHudDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +60,8 @@ class DsxForegroundService : Service() {
         const val ACTION_START_BACKGROUND = "com.dsx.android.action.START_BACKGROUND"
         const val ACTION_START_AUDIO_HAPTICS = "com.dsx.android.action.START_AUDIO_HAPTICS"
         const val ACTION_STOP_AUDIO_HAPTICS = "com.dsx.android.action.STOP_AUDIO_HAPTICS"
+        const val ACTION_START_HUD_VISION = "com.dsx.android.action.START_HUD_VISION"
+        const val ACTION_STOP_HUD_VISION = "com.dsx.android.action.STOP_HUD_VISION"
         const val ACTION_START_INTERCOM = "com.dsx.android.action.START_INTERCOM"
         const val ACTION_STOP_INTERCOM = "com.dsx.android.action.STOP_INTERCOM"
         const val ACTION_STOP_ALL = "com.dsx.android.action.STOP_ALL"
@@ -106,6 +113,27 @@ class DsxForegroundService : Service() {
             runCatching { context.applicationContext.startService(intent) }
         }
 
+        fun startHudVision(context: Context, resultCode: Int, data: Intent) {
+            val intent = Intent(context.applicationContext, DsxForegroundService::class.java).apply {
+                action = ACTION_START_HUD_VISION
+                putExtra(EXTRA_RESULT_CODE, resultCode)
+                putExtra(EXTRA_RESULT_DATA, data)
+            }
+            runCatching {
+                context.applicationContext.startForegroundService(intent)
+            }.onFailure {
+                DsxRuntime.shizukuBridge.log("Не удалось запустить HUD Vision: ${it.javaClass.simpleName}: ${it.message}")
+            }
+        }
+
+        fun stopHudVision(context: Context) {
+            if (!isServiceRunning) return
+            val intent = Intent(context.applicationContext, DsxForegroundService::class.java).apply {
+                action = ACTION_STOP_HUD_VISION
+            }
+            runCatching { context.applicationContext.startService(intent) }
+        }
+
         fun setIntercomActive(context: Context, active: Boolean) {
             val intent = Intent(context.applicationContext, DsxForegroundService::class.java).apply {
                 action = if (active) ACTION_START_INTERCOM else ACTION_STOP_INTERCOM
@@ -129,12 +157,18 @@ class DsxForegroundService : Service() {
     private var lightJob: Job? = null
     private var keepAliveJob: Job? = null
     private var audioJob: Job? = null
+    private var hudVisionJob: Job? = null
     private var mediaProjection: MediaProjection? = null
     private var mediaProjectionCallback: MediaProjection.Callback? = null
+    private var hudVirtualDisplay: VirtualDisplay? = null
+    private var hudImageReader: ImageReader? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     @Volatile
     private var mediaProjectionActive = false
+
+    @Volatile
+    private var hudVisionRunning = false
 
     @Volatile
     private var intercomActive = false
@@ -193,7 +227,34 @@ class DsxForegroundService : Service() {
             }
 
             ACTION_STOP_AUDIO_HAPTICS -> {
-                stopAudioCapture()
+                stopAudioCapture(releaseProjectionIfUnused = !hudVisionRunning)
+                promoteForeground(subtitle = buildCurrentSubtitle())
+            }
+
+            ACTION_START_HUD_VISION -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                mediaProjectionActive = true
+                promoteForeground(subtitle = "Tomb Raider HUD Vision + DualSense")
+                ensureLightAnimationLoop()
+                ensureUniversalKeepAliveLoop()
+                if (resultCode == Activity.RESULT_OK && resultData != null) {
+                    startHudVisionCapture(resultCode, resultData)
+                } else if (mediaProjection != null) {
+                    startHudVisionLoopWithProjection(mediaProjection!!)
+                } else {
+                    if (audioJob?.isActive != true) mediaProjectionActive = false
+                    DsxRuntime.shizukuBridge.log("HUD Vision: не получено разрешение MediaProjection")
+                }
+            }
+
+            ACTION_STOP_HUD_VISION -> {
+                stopHudVisionCapture(releaseProjectionIfUnused = (audioJob?.isActive != true))
                 promoteForeground(subtitle = buildCurrentSubtitle())
             }
 
@@ -210,7 +271,8 @@ class DsxForegroundService : Service() {
             }
 
             ACTION_STOP_ALL -> {
-                stopAudioCapture()
+                stopHudVisionCapture(releaseProjectionIfUnused = false)
+                stopAudioCapture(releaseProjectionIfUnused = true)
                 intercomActive = false
                 lightJob?.cancel()
                 lightJob = null
@@ -431,39 +493,162 @@ class DsxForegroundService : Service() {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startAudioCapture(resultCode: Int, data: Intent) {
-        stopAudioCapture(updateForegroundType = false)
-
+    private fun obtainOrReuseProjection(resultCode: Int, data: Intent): MediaProjection? {
+        mediaProjection?.let { return it }
         val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = runCatching {
             projectionManager.getMediaProjection(resultCode, data)
         }.onFailure {
             DsxRuntime.shizukuBridge.log("Ошибка MediaProjection: ${it.message}")
-        }.getOrNull()
+        }.getOrNull() ?: return null
 
-        if (projection == null) {
-            mediaProjectionActive = false
-            return
-        }
-
-        // MANDATORY FOR ANDROID 14/15/16 (targetSdk 35):
-        // Register MediaProjection.Callback BEFORE creating AudioPlaybackCaptureConfiguration!
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
                 DsxRuntime.shizukuBridge.log("MediaProjection остановлен системой")
-                stopAudioCapture(updateForegroundType = true)
+                stopHudVisionCapture(releaseProjectionIfUnused = false)
+                stopAudioCapture(releaseProjectionIfUnused = true, updateForegroundType = true)
             }
         }
-        runCatching {
-            projection.registerCallback(callback, mainHandler)
-        }.onFailure {
-            DsxRuntime.shizukuBridge.log("Ошибка registerCallback MediaProjection: ${it.message}")
-        }
+        runCatching { projection.registerCallback(callback, mainHandler) }
+            .onFailure { DsxRuntime.shizukuBridge.log("Ошибка registerCallback: ${it.message}") }
 
         mediaProjection = projection
         mediaProjectionCallback = callback
         mediaProjectionActive = true
+        return projection
+    }
+
+    private fun releaseProjectionNow() {
+        val proj = mediaProjection
+        val cb = mediaProjectionCallback
+        mediaProjection = null
+        mediaProjectionCallback = null
+        mediaProjectionActive = false
+        if (proj != null) {
+            if (cb != null) runCatching { proj.unregisterCallback(cb) }
+            runCatching { proj.stop() }
+        }
+    }
+
+    private fun startHudVisionCapture(resultCode: Int, data: Intent) {
+        val projection = obtainOrReuseProjection(resultCode, data)
+        if (projection == null) {
+            if (audioJob?.isActive != true) mediaProjectionActive = false
+            GameProfileEngine.setHudVisionActive(false, "Ошибка MediaProjection")
+            return
+        }
+        startHudVisionLoopWithProjection(projection)
+    }
+
+    /**
+     * Gamepad-safe MediaProjection HUD Vision (4 FPS, tiny ~480x216 RGBA_8888 VirtualDisplay):
+     * NEVER uses Accessibility screenshot flags so gamepads work 100% natively in every game!
+     */
+    private fun startHudVisionLoopWithProjection(projection: MediaProjection) {
+        stopHudVisionCapture(releaseProjectionIfUnused = false)
+        hudVisionRunning = true
+        GameProfileEngine.setHudVisionActive(true, "HUD Vision ✓ (4 FPS)")
+        DsxRuntime.shizukuBridge.log("Tomb Raider HUD Vision запущен (MediaProjection, безопасно для геймпада)")
+
+        hudVisionJob = serviceScope.launch(Dispatchers.Default) {
+            var curW = 0
+            var curH = 0
+            val densityDpi = resources.displayMetrics.densityDpi.coerceAtLeast(160)
+
+            try {
+                while (isActive && hudVisionRunning) {
+                    delay(250)
+                    val st = GameProfileEngine.state.value
+                    if (st.activeGame?.id != "tomb_raider_2013") continue
+
+                    val dm = resources.displayMetrics
+                    val screenW = dm.widthPixels
+                    val screenH = dm.heightPixels
+                    if (screenW <= screenH || screenH < 120) continue // only scan landscape gameplay
+
+                    val targetH = 216
+                    val targetW = ((targetH.toFloat() * screenW / screenH).toInt() and 0xFFFE).coerceIn(320, 640)
+
+                    if (hudVirtualDisplay == null || curW != targetW || curH != targetH) {
+                        val oldReader = hudImageReader
+                        val newReader = ImageReader.newInstance(targetW, targetH, PixelFormat.RGBA_8888, 2)
+                        if (hudVirtualDisplay == null) {
+                            hudVirtualDisplay = projection.createVirtualDisplay(
+                                "DSX_HUD_Vision",
+                                targetW,
+                                targetH,
+                                densityDpi,
+                                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                                newReader.surface,
+                                null,
+                                mainHandler
+                            )
+                        } else {
+                            hudVirtualDisplay?.resize(targetW, targetH, densityDpi)
+                            hudVirtualDisplay?.surface = newReader.surface
+                        }
+                        hudImageReader = newReader
+                        runCatching { oldReader?.close() }
+                        curW = targetW
+                        curH = targetH
+                        delay(120)
+                        continue
+                    }
+
+                    val image = runCatching { hudImageReader?.acquireLatestImage() }.getOrNull() ?: continue
+                    try {
+                        val plane = image.planes[0]
+                        val detected = TombRaiderHudDetector.detectWeaponIdFromRgba(
+                            buffer = plane.buffer,
+                            width = image.width,
+                            height = image.height,
+                            pixelStride = plane.pixelStride,
+                            rowStride = plane.rowStride
+                        )
+                        if (detected != null) {
+                            GameProfileEngine.onHudDetectedWeapon(detected)
+                        }
+                    } finally {
+                        runCatching { image.close() }
+                    }
+                }
+            } catch (e: Exception) {
+                DsxRuntime.shizukuBridge.log("HUD Vision остановлен: ${e.message}")
+            } finally {
+                hudVisionRunning = false
+                runCatching { hudVirtualDisplay?.release() }
+                hudVirtualDisplay = null
+                runCatching { hudImageReader?.close() }
+                hudImageReader = null
+                GameProfileEngine.setHudVisionActive(false, "Выкл")
+            }
+        }
+    }
+
+    private fun stopHudVisionCapture(releaseProjectionIfUnused: Boolean = false) {
+        hudVisionRunning = false
+        hudVisionJob?.cancel()
+        hudVisionJob = null
+        runCatching { hudVirtualDisplay?.release() }
+        hudVirtualDisplay = null
+        runCatching { hudImageReader?.close() }
+        hudImageReader = null
+        GameProfileEngine.setHudVisionActive(false, "Выкл")
+        if (releaseProjectionIfUnused && audioJob?.isActive != true) {
+            releaseProjectionNow()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startAudioCapture(resultCode: Int, data: Intent) {
+        stopAudioCapture(releaseProjectionIfUnused = false, updateForegroundType = false)
+
+        val projection = obtainOrReuseProjection(resultCode, data)
+        if (projection == null) {
+            if (!hudVisionRunning) mediaProjectionActive = false
+            return
+        }
+
         DsxRuntime.updateSettings { it.copy(audioHapticsEnabled = true) }
         DsxRuntime.shizukuBridge.log("Audio-to-Haptics / BT Speaker 0x36 запущен (48 kHz Stereo DSP)")
 
@@ -629,17 +814,11 @@ class DsxForegroundService : Service() {
         }
     }
 
-    private fun stopAudioCapture(updateForegroundType: Boolean = false) {
+    private fun stopAudioCapture(releaseProjectionIfUnused: Boolean = true, updateForegroundType: Boolean = false) {
         audioJob?.cancel()
         audioJob = null
-        val proj = mediaProjection
-        val cb = mediaProjectionCallback
-        mediaProjection = null
-        mediaProjectionCallback = null
-        mediaProjectionActive = false
-        if (proj != null) {
-            if (cb != null) runCatching { proj.unregisterCallback(cb) }
-            runCatching { proj.stop() }
+        if (releaseProjectionIfUnused && !hudVisionRunning) {
+            releaseProjectionNow()
         }
         DsxRuntime.controllerManager.stopRumble()
         DsxRuntime.updateAudioMeter(0f, 0f)
@@ -692,7 +871,8 @@ class DsxForegroundService : Service() {
 
     override fun onDestroy() {
         isServiceRunning = false
-        stopAudioCapture(updateForegroundType = false)
+        stopHudVisionCapture(releaseProjectionIfUnused = false)
+        stopAudioCapture(releaseProjectionIfUnused = true, updateForegroundType = false)
         intercomActive = false
         lightJob?.cancel()
         keepAliveJob?.cancel()
