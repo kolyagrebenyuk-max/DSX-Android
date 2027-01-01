@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import com.dsx.android.controller.BluetoothAudioHub
 import com.dsx.android.data.DsxRuntime
+import com.dsx.android.game.GameProfileEngine
 import com.dsx.android.service.DsxForegroundService
 import com.dsx.android.ui.DsxMainScreen
 import com.dsx.android.ui.theme.DsxTheme
@@ -82,6 +83,9 @@ class MainActivity : ComponentActivity() {
 
         if (fromGamepad) {
             val pressed = event.action == KeyEvent.ACTION_DOWN
+            if (event.repeatCount == 0 && (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)) {
+                GameProfileEngine.onGamepadKeyEvent(event.keyCode, pressed)
+            }
             val handled = when (event.keyCode) {
                 KeyEvent.KEYCODE_BUTTON_A -> {
                     DsxRuntime.updateGamepadInput { it.copy(cross = pressed, lastKeyCode = event.keyCode) }
@@ -199,6 +203,13 @@ class MainActivity : ComponentActivity() {
 
             val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
             val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+
+            // Also notify GameProfileEngine when D-Pad hat switches inside the app for live weapon preview!
+            val prevInput = DsxRuntime.gamepadInput.value
+            if (hatY < -0.5f && !prevInput.dpadUp) GameProfileEngine.onGamepadKeyEvent(KeyEvent.KEYCODE_DPAD_UP, true)
+            if (hatY > 0.5f && !prevInput.dpadDown) GameProfileEngine.onGamepadKeyEvent(KeyEvent.KEYCODE_DPAD_DOWN, true)
+            if (hatX < -0.5f && !prevInput.dpadLeft) GameProfileEngine.onGamepadKeyEvent(KeyEvent.KEYCODE_DPAD_LEFT, true)
+            if (hatX > 0.5f && !prevInput.dpadRight) GameProfileEngine.onGamepadKeyEvent(KeyEvent.KEYCODE_DPAD_RIGHT, true)
 
             DsxRuntime.updateGamepadInput {
                 it.copy(

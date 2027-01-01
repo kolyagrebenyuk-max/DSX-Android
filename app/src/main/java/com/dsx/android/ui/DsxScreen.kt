@@ -3,6 +3,9 @@ package com.dsx.android.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -93,11 +96,14 @@ import com.dsx.android.data.DsxRuntime
 import com.dsx.android.data.DsxSettings
 import com.dsx.android.data.LightbarAnimationMode
 import com.dsx.android.data.ProfileCategory
+import com.dsx.android.game.GameProfileEngine
+import com.dsx.android.game.GameProfilesCatalog
 import com.dsx.android.protocol.AudioOutputRoute
 import com.dsx.android.protocol.MicInputSource
 import com.dsx.android.protocol.MuteLedMode
 import com.dsx.android.protocol.TriggerMode
 import com.dsx.android.service.DsxForegroundService
+import com.dsx.android.service.GameOverlayManager
 import com.dsx.android.ui.components.DualSenseVisualizer
 import com.dsx.android.ui.components.PlayStationSymbolsLogo
 import com.dsx.android.ui.components.Ps5AnimatedBackdrop
@@ -358,7 +364,10 @@ private fun ProfilesTab(
     gamepadInput: GamepadInputState,
     onOpenSaveDialog: () -> Unit
 ) {
+    var showGamesSection by remember { mutableStateOf(true) }
     var selectedCategory by remember { mutableStateOf(ProfileCategory.ALL) }
+    val gameState by GameProfileEngine.state.collectAsState()
+
     val filtered = remember(profiles, selectedCategory) {
         if (selectedCategory == ProfileCategory.ALL) profiles
         else profiles.filter { it.category == selectedCategory }
@@ -383,6 +392,169 @@ private fun ProfilesTab(
                 isConnected = deviceInfo.isConnected,
                 showFullTesterHud = true
             )
+        }
+
+        // PS5 Switcher: Dynamic Game Profiles (Tomb Raider 2013!) | General Presets
+        Ps5SegmentRow(
+            leftTitle = "Игры (Динамика)",
+            leftSub = gameState.activeGame?.title ?: "Tomb Raider 2013",
+            rightTitle = "Общие профили",
+            rightSub = "${profiles.size} пресетов",
+            rightSelected = !showGamesSection,
+            onSelectLeft = { showGamesSection = true },
+            onSelectRight = { showGamesSection = false }
+        )
+
+        if (showGamesSection) {
+            val tr = GameProfilesCatalog.tombRaider2013
+            val trActive = gameState.activeGame?.id == tr.id
+
+            // Tomb Raider (2013) Dynamic Profile Hero Card
+            Ps5GlassCard(focused = trActive) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(tr.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(tr.subtitle, color = Ps5TextSecondary, fontSize = 11.sp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (trActive) Ps5Success.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f))
+                            .border(1.dp, if (trActive) Ps5Success else Ps5GlassBorder, RoundedCornerShape(50))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            if (trActive) "АКТИВЕН" else "ANDROID",
+                            color = if (trActive) Ps5Success else Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Ps5PrimaryPillButton(
+                    text = if (trActive) "Выключить режим Tomb Raider" else "Запустить профиль Tomb Raider 2013",
+                    isDanger = trActive,
+                    onClick = {
+                        if (trActive) GameProfileEngine.deactivateGame()
+                        else GameProfileEngine.activateGame(tr)
+                    }
+                )
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Реакция: ${gameState.lastReaction}",
+                    color = Ps5GlowCyan,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+
+            // 4 Dynamic Weapons (D-Pad ↑ ↓ ← →)
+            Ps5GlassCard {
+                Text("Оружие Лары (авто-смена по крестовине D-Pad)", color = Ps5TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Нажимай ↑ ↓ ← → на геймпаде или выбирай здесь — курки L2/R2, цвет Lightbar и HD-отдача перестраиваются под каждое оружие!",
+                    color = Ps5TextSecondary,
+                    fontSize = 11.sp
+                )
+                Spacer(Modifier.height(10.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    tr.weapons.chunked(2).forEach { rowItems ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            rowItems.forEach { weapon ->
+                                val isCurrent = gameState.activeWeapon?.id == weapon.id && trActive
+                                Ps5ActionTile(
+                                    title = "${weapon.dpadHint}  ${weapon.name}",
+                                    subtitle = weapon.description,
+                                    active = isCurrent,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        if (!trActive) GameProfileEngine.activateGame(tr)
+                                        GameProfileEngine.selectWeapon(weapon, withEquipTick = true)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Special Tomb Raider Immersion Reactions (Torch Flame, Survival Instinct, Ice Axe, Overlay)
+            Ps5GlassCard {
+                Text("Эффекты погружения Tomb Raider", color = Ps5TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+
+                Ps5SwitchRow(
+                    title = "🔥 Факел / Костёр (мерцание Lightbar)",
+                    subtitle = "Живое оранжевое пламя на геймпаде, как на PS4/PS5",
+                    checked = gameState.torchFlameEnabled,
+                    onCheckedChange = {
+                        if (!trActive) GameProfileEngine.activateGame(tr)
+                        GameProfileEngine.toggleTorchFlame()
+                    }
+                )
+                Spacer(Modifier.height(6.dp))
+                Ps5SwitchRow(
+                    title = "Динамическая HD-отдача и реакции кнопок",
+                    subtitle = "R2 срыв тетивы/отдача • L1 золотой Инстинкт • △ удар ледорубом • ○ перекат",
+                    checked = gameState.dynamicRecoilEnabled,
+                    onCheckedChange = { GameProfileEngine.setDynamicRecoilEnabled(it) }
+                )
+                Spacer(Modifier.height(6.dp))
+                Ps5SwitchRow(
+                    title = "Авто-включение при запуске игры",
+                    subtitle = "Пакет: com.feralinteractive.tombraider_android",
+                    checked = gameState.autoDetectGame,
+                    onCheckedChange = { GameProfileEngine.setAutoDetectGame(it) }
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                // 1-tap Setup Buttons: Accessibility Service + Floating PS5 Game HUD Overlay
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Ps5SecondaryPillButton(
+                        text = if (gameState.accessibilityEnabled) "Движок ВКЛ ✓" else "Вкл. движок (фон)",
+                        selected = gameState.accessibilityEnabled,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                            Toast.makeText(context, "Включи «DSX Game Engine» в Спец. возможностях", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                    Ps5SecondaryPillButton(
+                        text = if (gameState.overlayVisible) "Скрыть мини-HUD" else "Мини-HUD в игре",
+                        selected = gameState.overlayVisible,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (gameState.overlayVisible) {
+                                GameOverlayManager.hide()
+                            } else if (GameOverlayManager.canDrawOverlay(context)) {
+                                GameOverlayManager.show(context)
+                            } else {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                                Toast.makeText(context, "Разреши «Поверх других окон» для PS5 мини-HUD", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            return@Column
         }
 
         // PS5 Horizontal Category Pills + Pure-White "+ Свой" button

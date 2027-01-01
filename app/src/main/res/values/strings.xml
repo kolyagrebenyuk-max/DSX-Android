@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">DSX Android</string>
+    <string name="accessibility_service_desc">Определяет активную игру (напр. Tomb Raider 2013) и нажатия кнопок DualSense для автоматического переключения адаптивных курков, подсветки и HD-отдачи.</string>
 </resources>
