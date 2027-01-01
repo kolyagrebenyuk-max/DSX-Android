@@ -20,13 +20,17 @@ class DsxGameEngineService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         DsxRuntime.init(applicationContext)
+        GameProfileEngine.attachContext(applicationContext)
         GameProfileEngine.setAccessibilityEnabled(true)
         DsxRuntime.shizukuBridge.log("DSX Game Engine (Accessibility) подключён")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val pkg = event.packageName?.toString() ?: return
+        val type = event?.eventType ?: return
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            val pkg = event.packageName?.toString()
+                ?: rootInActiveWindow?.packageName?.toString()
+                ?: return
             if (pkg != packageName && !pkg.startsWith("com.android.systemui")) {
                 GameProfileEngine.onForegroundAppChanged(pkg)
             }

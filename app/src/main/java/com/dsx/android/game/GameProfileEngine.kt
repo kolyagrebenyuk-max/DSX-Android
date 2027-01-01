@@ -1,11 +1,13 @@
 package com.dsx.android.game
 
+import android.content.Context
 import android.view.KeyEvent
 import com.dsx.android.data.DsxRuntime
 import com.dsx.android.data.LightbarAnimationMode
 import com.dsx.android.protocol.DualSenseOutputState
 import com.dsx.android.protocol.TriggerConfig
 import com.dsx.android.protocol.TriggerMode
+import com.dsx.android.service.DsxForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,11 +57,17 @@ data class GameEngineState(
     val overlayVisible: Boolean = false,
     val autoDetectGame: Boolean = true,
     val dynamicRecoilEnabled: Boolean = true,
+    /** Periodically re-applies triggers & LEDs every 650ms so in-game rumble/signals cannot reset them! */
+    val antiOverwriteGuard: Boolean = true,
+    /** Allows pressing Create (Share) button to cycle weapons if the game consumes D-Pad as analog HAT */
+    val createCyclesWeapon: Boolean = true,
     val activeGame: DynamicGameProfile? = null,
     val activeWeapon: GameWeaponPreset? = null,
     val torchFlameEnabled: Boolean = false,
     val survivalInstinctActive: Boolean = false,
     val foregroundPackage: String = "—",
+    val lastKeySeen: String = "—",
+    val keepAliveCount: Int = 0,
     val lastReaction: String = "Ожидание запуска игры..."
 )
 
@@ -68,7 +76,7 @@ object GameProfilesCatalog {
     val tombRaider2013 = DynamicGameProfile(
         id = "tomb_raider_2013",
         title = "Tomb Raider (2013)",
-        subtitle = "Feral Interactive • Лук, Пистолет, Дробовик, Автомат + Факел и Инстинкт",
+        subtitle = "Feral Interactive • Лук, Пистолет, Дробовик, Автомат + Анти-сброс",
         packageNames = listOf(
             "com.feralinteractive.tombraider_android",
             "com.feralinteractive.tombraider"
@@ -80,7 +88,7 @@ object GameProfilesCatalog {
                 shortLabel = "Лук",
                 dpadHint = "↑",
                 dpadKeyCode = KeyEvent.KEYCODE_DPAD_UP,
-                description = "R2: упругое натяжение тетивы + хлёсткий срыв при отпускании • Янтарный свет",
+                description = "R2: упругая тетива + хлёсткий срыв при отпускании • Янтарный свет",
                 leftTrigger = TriggerConfig(TriggerMode.RESISTANCE, startPosition = 35, force = 120),
                 rightTrigger = TriggerConfig(TriggerMode.SDK_FEEDBACK, startPosition = 24, force = 230),
                 rgb = Triple(255, 145, 25),
@@ -136,21 +144,36 @@ object GameProfilesCatalog {
 }
 
 /**
- * Real-time Dynamic Game Profile Engine:
- * Automatically reacts to game launches (e.g. Tomb Raider 2013 Android), D-Pad weapon switches,
- * L1 Survival Instinct golden flash, Triangle Ice Axe HD impact, Circle dodge thump,
- * R2 weapon-specific HD recoil/bowstring snap, and flickering Torch Flame LED mode!
+ * Real-time Dynamic Game Profile Engine (v1.9.1):
+ * - Runs an Anti-Overwrite Keep-Alive Guard (every 650 ms) inside the Foreground Service
+ *   so native games sending their own hid-playstation rumble/LED packets CANNOT override our
+ *   adaptive triggers or Lightbar!
+ * - Always embeds active weapon triggers into every game haptic packet so rumble never resets L2/R2.
+ * - Supports D-Pad weapon switching, Create-button weapon cycling (when native games consume D-Pad HAT),
+ *   L1 Survival Instinct golden glow, Triangle Ice Axe HD impact, Circle dodge thump, R2 dynamic recoil,
+ *   and flickering Torch Flame LED mode!
  */
 object GameProfileEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var keepAliveJob: Job? = null
     private var torchJob: Job? = null
     private var recoilJob: Job? = null
     private var rifleAutoJob: Job? = null
     private var r2Held = false
 
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var currentOverrideRgb: Triple<Int, Int, Int>? = null
+
     private val _state = MutableStateFlow(GameEngineState())
     val state: StateFlow<GameEngineState> = _state.asStateFlow()
+
+    fun attachContext(context: Context) {
+        appContext = context.applicationContext
+    }
 
     fun setAccessibilityEnabled(enabled: Boolean) {
         _state.value = _state.value.copy(accessibilityEnabled = enabled)
@@ -168,6 +191,20 @@ object GameProfileEngine {
         _state.value = _state.value.copy(dynamicRecoilEnabled = enabled)
     }
 
+    fun setAntiOverwriteGuard(enabled: Boolean) {
+        _state.value = _state.value.copy(antiOverwriteGuard = enabled)
+        if (enabled && _state.value.activeGame != null) {
+            ensureKeepAliveLoop()
+        } else {
+            keepAliveJob?.cancel()
+            keepAliveJob = null
+        }
+    }
+
+    fun setCreateCyclesWeapon(enabled: Boolean) {
+        _state.value = _state.value.copy(createCyclesWeapon = enabled)
+    }
+
     fun onForegroundAppChanged(packageName: String) {
         if (packageName.isBlank() || packageName == _state.value.foregroundPackage) return
         _state.value = _state.value.copy(foregroundPackage = packageName)
@@ -175,16 +212,26 @@ object GameProfileEngine {
         if (!_state.value.autoDetectGame) return
 
         val matched = GameProfilesCatalog.allGames.firstOrNull { game ->
-            game.packageNames.any { pkg -> packageName.equals(pkg, ignoreCase = true) }
+            game.packageNames.any { pkg ->
+                packageName.equals(pkg, ignoreCase = true) || packageName.contains("tombraider", ignoreCase = true)
+            }
         }
 
         if (matched != null && _state.value.activeGame?.id != matched.id) {
             activateGame(matched, reason = "Автозапуск: ${matched.title}")
+        } else if (matched != null && _state.value.activeGame?.id == matched.id) {
+            // Re-assert triggers immediately when returning to the game window!
+            forceSyncActiveWeapon()
         }
     }
 
     fun activateGame(game: DynamicGameProfile, reason: String = "Активирован профиль: ${game.title}") {
-        val defaultWeapon = game.weapons.first()
+        // Start Foreground Service so OriginOS Game Mode NEVER freezes DSX in the background!
+        appContext?.let { runCatching { DsxForegroundService.startBackground(it) } }
+
+        val defaultWeapon = _state.value.activeWeapon?.takeIf { cur -> game.weapons.any { it.id == cur.id } }
+            ?: game.weapons.first()
+
         _state.value = _state.value.copy(
             activeGame = game,
             activeWeapon = defaultWeapon,
@@ -194,21 +241,28 @@ object GameProfileEngine {
         )
         DsxRuntime.shizukuBridge.log("GameEngine: $reason")
         selectWeapon(defaultWeapon, withEquipTick = true)
+        if (_state.value.antiOverwriteGuard) {
+            ensureKeepAliveLoop()
+        }
     }
 
     fun deactivateGame() {
+        keepAliveJob?.cancel()
+        keepAliveJob = null
         stopTorchFlame()
         rifleAutoJob?.cancel()
         recoilJob?.cancel()
         r2Held = false
+        currentOverrideRgb = null
+
         _state.value = _state.value.copy(
             activeGame = null,
             activeWeapon = null,
             torchFlameEnabled = false,
             survivalInstinctActive = false,
+            keepAliveCount = 0,
             lastReaction = "Игровой режим выключен"
         )
-        // Reset triggers to soft stock PS5
         DsxRuntime.updateSettings {
             it.copy(
                 leftTrigger = TriggerConfig(TriggerMode.OFF),
@@ -221,11 +275,19 @@ object GameProfileEngine {
         }
         DsxRuntime.applyTriggersNow(includeLightbar = true)
         DsxRuntime.controllerManager.setNativeLightbarRgb(0, 112, 209)
-        DsxRuntime.shizukuBridge.log("GameEngine: игровой профиль отключён (курки сброшены)")
+        DsxRuntime.shizukuBridge.log("GameEngine: игровой профиль отключён")
+    }
+
+    fun cycleNextWeapon() {
+        val game = _state.value.activeGame ?: return
+        val curIdx = game.weapons.indexOfFirst { it.id == _state.value.activeWeapon?.id }
+        val next = game.weapons[(curIdx + 1) % game.weapons.size]
+        selectWeapon(next, withEquipTick = true)
     }
 
     fun selectWeapon(weapon: GameWeaponPreset, withEquipTick: Boolean = true) {
         rifleAutoJob?.cancel()
+        recoilJob?.cancel()
         _state.value = _state.value.copy(
             activeWeapon = weapon,
             lastReaction = "Оружие: ${weapon.name} (${weapon.dpadHint})"
@@ -244,42 +306,90 @@ object GameProfileEngine {
             )
         }
 
-        // Send adaptive triggers + RGB + Player LEDs immediately over Bluetooth 0x31
+        sendWeaponStatePacket(weapon = weapon, rumbleLeft = null, rumbleRight = null, logPacket = false)
+
+        // Wait 45 ms before sending the equip tick so btif_hh never drops back-to-back packets!
+        if (withEquipTick && _state.value.dynamicRecoilEnabled) {
+            playWeaponEquipFeedback(weapon)
+        }
+    }
+
+    fun forceSyncActiveWeapon() {
+        val weapon = _state.value.activeWeapon ?: return
+        sendWeaponStatePacket(weapon = weapon, rumbleLeft = null, rumbleRight = null, logPacket = false)
+        _state.value = _state.value.copy(
+            keepAliveCount = _state.value.keepAliveCount + 1
+        )
+    }
+
+    /**
+     * Periodically re-applies the active weapon's triggers + Lightbar every 650 ms so that if
+     * Tomb Raider (or Android hid-playstation) sends its own rumble/LED report, our DualSense
+     * triggers and Lightbar immediately snap right back without staying overwritten!
+     */
+    private fun ensureKeepAliveLoop() {
+        if (keepAliveJob?.isActive == true) return
+        keepAliveJob = scope.launch {
+            while (isActive) {
+                delay(650)
+                val st = _state.value
+                if (!st.antiOverwriteGuard || st.activeGame == null) break
+                val weapon = st.activeWeapon ?: continue
+                // Skip if rifle rapid-fire is actively streaming frames right now
+                if (rifleAutoJob?.isActive == true) continue
+                sendWeaponStatePacket(weapon = weapon, rumbleLeft = null, rumbleRight = null, logPacket = false)
+                _state.value = _state.value.copy(keepAliveCount = st.keepAliveCount + 1)
+            }
+        }
+    }
+
+    /**
+     * Single unified DualSense 0x31 sender for GameProfileEngine:
+     * ALWAYS includes the active weapon's L2/R2 adaptive triggers + Player LEDs + current RGB
+     * so neither game rumble nor our own recoil ticks can EVER erase the trigger resistance!
+     */
+    private fun sendWeaponStatePacket(
+        weapon: GameWeaponPreset,
+        rumbleLeft: Int?,
+        rumbleRight: Int?,
+        logPacket: Boolean
+    ) {
+        val rgb = currentOverrideRgb ?: weapon.rgb
+        val shouldSetLightbar = !_state.value.torchFlameEnabled || currentOverrideRgb != null
+
         val dev = DsxRuntime.controllerManager.deviceInfo.value.bluetoothDevice
         if (dev != null) {
-            val packet = DualSenseOutputState(
+            val sendRumble = rumbleLeft != null && rumbleRight != null
+            val scale = DsxRuntime.settings.value.hdMasterStrength.coerceIn(0.2f, 1f)
+            val pkt = DualSenseOutputState(
                 leftTrigger = weapon.leftTrigger,
                 rightTrigger = weapon.rightTrigger,
                 enableTriggers = true,
-                lightbarRed = r,
-                lightbarGreen = g,
-                lightbarBlue = b,
-                enableLightbar = !_state.value.torchFlameEnabled && !_state.value.survivalInstinctActive,
+                enableRumble = sendRumble,
+                useImprovedHdRumble = true,
+                rumbleLeft = if (sendRumble) ((rumbleLeft ?: 0) * scale).toInt().coerceIn(0, 255) else 0,
+                rumbleRight = if (sendRumble) ((rumbleRight ?: 0) * scale).toInt().coerceIn(0, 255) else 0,
+                lightbarRed = rgb.first,
+                lightbarGreen = rgb.second,
+                lightbarBlue = rgb.third,
+                enableLightbar = shouldSetLightbar,
                 playerLeds = weapon.playerLeds,
                 enablePlayerLeds = true
             )
             DsxRuntime.shizukuBridge.sendDualSenseReport(
                 device = dev,
-                state = packet,
+                state = pkt,
                 transport = DsxRuntime.settings.value.transportMode,
-                silent = true
+                silent = !logPacket
             )
         }
-        if (!_state.value.torchFlameEnabled && !_state.value.survivalInstinctActive) {
-            DsxRuntime.controllerManager.setNativeLightbarRgb(r, g, b)
-        }
-
-        if (withEquipTick && _state.value.dynamicRecoilEnabled) {
-            playWeaponEquipFeedback(weapon.recoilStyle)
+        if (shouldSetLightbar) {
+            DsxRuntime.controllerManager.setNativeLightbarRgb(rgb.first, rgb.second, rgb.third)
         }
     }
 
     fun toggleTorchFlame() {
-        if (_state.value.torchFlameEnabled) {
-            stopTorchFlame()
-        } else {
-            startTorchFlame()
-        }
+        if (_state.value.torchFlameEnabled) stopTorchFlame() else startTorchFlame()
     }
 
     private fun startTorchFlame() {
@@ -290,14 +400,14 @@ object GameProfileEngine {
         )
         torchJob = scope.launch {
             while (isActive) {
-                if (!_state.value.survivalInstinctActive) {
+                if (!_state.value.survivalInstinctActive && currentOverrideRgb == null) {
                     val intensity = Random.nextFloat() * 0.55f + 0.45f
                     val r = (255 * intensity).toInt().coerceIn(130, 255)
                     val g = ((55 + Random.nextInt(70)) * intensity).toInt().coerceIn(20, 125)
                     val b = (Random.nextInt(12) * intensity).toInt()
-                    applyQuickLightbar(r, g, b)
+                    applyQuickLightbarOnly(r, g, b)
                 }
-                delay(Random.nextLong(55, 115))
+                delay(Random.nextLong(65, 125))
             }
         }
     }
@@ -306,20 +416,18 @@ object GameProfileEngine {
         torchJob?.cancel()
         torchJob = null
         _state.value = _state.value.copy(torchFlameEnabled = false)
-        val w = _state.value.activeWeapon
-        if (w != null && !_state.value.survivalInstinctActive) {
-            applyQuickLightbar(w.rgb.first, w.rgb.second, w.rgb.third)
-        }
+        forceSyncActiveWeapon()
     }
 
-    /**
-     * Called in real time from DsxGameEngineService (AccessibilityService.onKeyEvent) while
-     * the game is in foreground. Never blocks or swallows the game's input!
-     */
     fun onGamepadKeyEvent(keyCode: Int, isDown: Boolean) {
+        val keyName = KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")
+        if (isDown) {
+            _state.value = _state.value.copy(lastKeySeen = keyName)
+        }
+
         val game = _state.value.activeGame ?: return
 
-        // 1. D-Pad weapon switch (on key down)
+        // 1. D-Pad weapon switch (when Android delivers D-Pad as KeyEvent)
         if (isDown) {
             val weaponMatch = game.weapons.firstOrNull { it.dpadKeyCode == keyCode }
             if (weaponMatch != null) {
@@ -328,54 +436,59 @@ object GameProfileEngine {
             }
         }
 
-        // 2. L1 — Survival Instinct golden glow!
+        // 2. Fallback weapon cycle on Create (Share) button (works even when native games eat D-Pad HAT!)
+        if (isDown && _state.value.createCyclesWeapon && keyCode == KeyEvent.KEYCODE_BUTTON_SELECT) {
+            cycleNextWeapon()
+            return
+        }
+
+        // 3. L1 — Survival Instinct golden glow!
         if (game.supportsSurvivalInstinct && keyCode == KeyEvent.KEYCODE_BUTTON_L1) {
+            val weapon = _state.value.activeWeapon ?: return
             if (isDown && !_state.value.survivalInstinctActive) {
+                currentOverrideRgb = Triple(255, 215, 0)
                 _state.value = _state.value.copy(
                     survivalInstinctActive = true,
                     lastReaction = "✨ Инстинкт выживания (L1)"
                 )
-                applyQuickLightbar(255, 215, 0)
+                sendWeaponStatePacket(weapon, rumbleLeft = null, rumbleRight = null, logPacket = false)
                 if (_state.value.dynamicRecoilEnabled) {
-                    pulseShort(left = 55, right = 110, ms = 35)
+                    pulseWeaponAware(weapon, left = 55, right = 110, ms = 38)
                 }
             } else if (!isDown && _state.value.survivalInstinctActive) {
+                currentOverrideRgb = null
                 _state.value = _state.value.copy(survivalInstinctActive = false)
-                val w = _state.value.activeWeapon
-                if (w != null && !_state.value.torchFlameEnabled) {
-                    applyQuickLightbar(w.rgb.first, w.rgb.second, w.rgb.third)
-                }
+                sendWeaponStatePacket(weapon, rumbleLeft = null, rumbleRight = null, logPacket = false)
             }
             return
         }
 
-        // 3. Triangle (△) — Ice Axe / Melee crisp steel impact + white flash!
+        // 4. Triangle (△) — Ice Axe / Melee crisp steel impact + white flash!
         if (game.supportsMeleeImpact && keyCode == KeyEvent.KEYCODE_BUTTON_Y && isDown) {
+            val weapon = _state.value.activeWeapon ?: return
             _state.value = _state.value.copy(lastReaction = "⛏️ Удар ледорубом (△)")
             if (_state.value.dynamicRecoilEnabled) {
-                scope.launch {
-                    applyQuickLightbar(255, 255, 255)
-                    DsxRuntime.sendHdRumbleFrame(165, 255)
-                    delay(42)
-                    DsxRuntime.sendHdRumbleFrame(0, 0)
-                    delay(65)
-                    val w = _state.value.activeWeapon
-                    if (w != null && !_state.value.torchFlameEnabled && !_state.value.survivalInstinctActive) {
-                        applyQuickLightbar(w.rgb.first, w.rgb.second, w.rgb.third)
-                    }
+                recoilJob?.cancel()
+                recoilJob = scope.launch {
+                    currentOverrideRgb = Triple(255, 255, 255)
+                    sendWeaponStatePacket(weapon, rumbleLeft = 170, rumbleRight = 255, logPacket = false)
+                    delay(45)
+                    currentOverrideRgb = null
+                    sendWeaponStatePacket(weapon, rumbleLeft = 0, rumbleRight = 0, logPacket = false)
                 }
             }
             return
         }
 
-        // 4. Circle (○) — Dodge / Roll subtle tactile thump
+        // 5. Circle (○) — Dodge / Roll subtle tactile thump
         if (keyCode == KeyEvent.KEYCODE_BUTTON_B && isDown && _state.value.dynamicRecoilEnabled) {
+            val weapon = _state.value.activeWeapon ?: return
             _state.value = _state.value.copy(lastReaction = "Уклонение / перекат (○)")
-            pulseShort(left = 105, right = 40, ms = 32)
+            pulseWeaponAware(weapon, left = 110, right = 45, ms = 34)
             return
         }
 
-        // 5. R2 — Weapon-specific HD recoil & Bowstring Release Snap!
+        // 6. R2 — Weapon-specific HD recoil & Bowstring Release Snap!
         if (keyCode == KeyEvent.KEYCODE_BUTTON_R2 && _state.value.dynamicRecoilEnabled) {
             val weapon = _state.value.activeWeapon ?: return
             if (isDown && !r2Held) {
@@ -392,28 +505,27 @@ object GameProfileEngine {
         when (weapon.recoilStyle) {
             WeaponRecoilStyle.BOW_RELEASE_SNAP -> {
                 _state.value = _state.value.copy(lastReaction = "🏹 Натяжение тетивы...")
-                pulseShort(left = 35, right = 60, ms = 25)
+                pulseWeaponAware(weapon, left = 35, right = 60, ms = 26)
             }
 
             WeaponRecoilStyle.PISTOL_CRISP_SHOT -> {
                 _state.value = _state.value.copy(lastReaction = "🔫 Выстрел пистолета!")
-                pulseShort(left = 155, right = 255, ms = 36)
+                pulseWeaponAware(weapon, left = 160, right = 255, ms = 38)
             }
 
             WeaponRecoilStyle.SHOTGUN_HEAVY_BLAST -> {
                 _state.value = _state.value.copy(lastReaction = "💥 Залп дробовика!")
                 recoilJob?.cancel()
                 recoilJob = scope.launch {
-                    DsxRuntime.sendHdRumbleFrame(255, 255)
-                    delay(68)
-                    DsxRuntime.sendHdRumbleFrame(140, 80)
+                    sendWeaponStatePacket(weapon, 255, 255, false)
+                    delay(70)
+                    sendWeaponStatePacket(weapon, 140, 80, false)
                     delay(45)
-                    DsxRuntime.sendHdRumbleFrame(0, 0)
-                    // Subtle pump-rack echo click
-                    delay(210)
-                    DsxRuntime.sendHdRumbleFrame(45, 130)
-                    delay(24)
-                    DsxRuntime.sendHdRumbleFrame(0, 0)
+                    sendWeaponStatePacket(weapon, 0, 0, false)
+                    delay(200)
+                    sendWeaponStatePacket(weapon, 50, 140, false)
+                    delay(28)
+                    sendWeaponStatePacket(weapon, 0, 0, false)
                 }
             }
 
@@ -422,12 +534,12 @@ object GameProfileEngine {
                 rifleAutoJob?.cancel()
                 rifleAutoJob = scope.launch {
                     while (isActive && r2Held) {
-                        DsxRuntime.sendHdRumbleFrame(145, 245)
-                        delay(28)
-                        DsxRuntime.sendHdRumbleFrame(20, 0)
-                        delay(56)
+                        sendWeaponStatePacket(weapon, 145, 245, false)
+                        delay(30)
+                        sendWeaponStatePacket(weapon, 20, 0, false)
+                        delay(55)
                     }
-                    DsxRuntime.sendHdRumbleFrame(0, 0)
+                    sendWeaponStatePacket(weapon, 0, 0, false)
                 }
             }
         }
@@ -437,57 +549,63 @@ object GameProfileEngine {
         rifleAutoJob?.cancel()
         if (weapon.recoilStyle == WeaponRecoilStyle.BOW_RELEASE_SNAP) {
             _state.value = _state.value.copy(lastReaction = "🏹 Срыв тетивы (выстрел стрелы!)")
-            pulseShort(left = 95, right = 250, ms = 28)
+            pulseWeaponAware(weapon, left = 100, right = 255, ms = 30)
         } else if (weapon.recoilStyle == WeaponRecoilStyle.RIFLE_AUTO_BURST) {
-            DsxRuntime.sendHdRumbleFrame(0, 0)
+            sendWeaponStatePacket(weapon, 0, 0, false)
         }
     }
 
-    private fun playWeaponEquipFeedback(style: WeaponRecoilStyle) {
+    private fun playWeaponEquipFeedback(weapon: GameWeaponPreset) {
         recoilJob?.cancel()
         recoilJob = scope.launch {
-            when (style) {
+            delay(50) // Keep clean spacing after initial weapon trigger packet!
+            when (weapon.recoilStyle) {
                 WeaponRecoilStyle.BOW_RELEASE_SNAP -> {
-                    DsxRuntime.sendHdRumbleFrame(40, 120); delay(24); DsxRuntime.sendHdRumbleFrame(0, 0)
+                    sendWeaponStatePacket(weapon, 45, 130, false); delay(28); sendWeaponStatePacket(weapon, 0, 0, false)
                 }
                 WeaponRecoilStyle.PISTOL_CRISP_SHOT -> {
-                    DsxRuntime.sendHdRumbleFrame(0, 180); delay(20); DsxRuntime.sendHdRumbleFrame(0, 0)
-                    delay(40)
-                    DsxRuntime.sendHdRumbleFrame(60, 150); delay(20); DsxRuntime.sendHdRumbleFrame(0, 0)
+                    sendWeaponStatePacket(weapon, 0, 185, false); delay(24); sendWeaponStatePacket(weapon, 0, 0, false)
+                    delay(45)
+                    sendWeaponStatePacket(weapon, 65, 160, false); delay(24); sendWeaponStatePacket(weapon, 0, 0, false)
                 }
                 WeaponRecoilStyle.SHOTGUN_HEAVY_BLAST -> {
-                    DsxRuntime.sendHdRumbleFrame(150, 170); delay(32); DsxRuntime.sendHdRumbleFrame(0, 0)
+                    sendWeaponStatePacket(weapon, 155, 175, false); delay(34); sendWeaponStatePacket(weapon, 0, 0, false)
                     delay(55)
-                    DsxRuntime.sendHdRumbleFrame(180, 210); delay(32); DsxRuntime.sendHdRumbleFrame(0, 0)
+                    sendWeaponStatePacket(weapon, 185, 215, false); delay(34); sendWeaponStatePacket(weapon, 0, 0, false)
                 }
                 WeaponRecoilStyle.RIFLE_AUTO_BURST -> {
-                    DsxRuntime.sendHdRumbleFrame(90, 200); delay(22); DsxRuntime.sendHdRumbleFrame(0, 0)
-                    delay(35)
-                    DsxRuntime.sendHdRumbleFrame(90, 200); delay(22); DsxRuntime.sendHdRumbleFrame(0, 0)
+                    sendWeaponStatePacket(weapon, 95, 205, false); delay(24); sendWeaponStatePacket(weapon, 0, 0, false)
+                    delay(40)
+                    sendWeaponStatePacket(weapon, 95, 205, false); delay(24); sendWeaponStatePacket(weapon, 0, 0, false)
                 }
             }
         }
     }
 
-    private fun pulseShort(left: Int, right: Int, ms: Long) {
+    private fun pulseWeaponAware(weapon: GameWeaponPreset, left: Int, right: Int, ms: Long) {
         recoilJob?.cancel()
         recoilJob = scope.launch {
-            DsxRuntime.sendHdRumbleFrame(left, right)
+            sendWeaponStatePacket(weapon, left, right, false)
             delay(ms)
-            DsxRuntime.sendHdRumbleFrame(0, 0)
+            sendWeaponStatePacket(weapon, 0, 0, false)
         }
     }
 
-    private fun applyQuickLightbar(r: Int, g: Int, b: Int) {
+    private fun applyQuickLightbarOnly(r: Int, g: Int, b: Int) {
+        val weapon = _state.value.activeWeapon
         DsxRuntime.controllerManager.setNativeLightbarRgb(r, g, b)
         val dev = DsxRuntime.controllerManager.deviceInfo.value.bluetoothDevice ?: return
         val pkt = DualSenseOutputState(
-            enableTriggers = false,
+            leftTrigger = weapon?.leftTrigger ?: TriggerConfig(),
+            rightTrigger = weapon?.rightTrigger ?: TriggerConfig(),
+            enableTriggers = weapon != null,
             enableRumble = false,
             lightbarRed = r,
             lightbarGreen = g,
             lightbarBlue = b,
-            enableLightbar = true
+            enableLightbar = true,
+            playerLeds = weapon?.playerLeds ?: 0x04,
+            enablePlayerLeds = weapon != null
         )
         DsxRuntime.shizukuBridge.sendDualSenseReport(
             device = dev,

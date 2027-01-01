@@ -9,6 +9,7 @@ import com.dsx.android.controller.DualSenseAudioManager
 import com.dsx.android.controller.DualSenseControllerManager
 import com.dsx.android.controller.GamepadInputState
 import com.dsx.android.controller.HapticDriverMode
+import com.dsx.android.game.GameProfileEngine
 import com.dsx.android.protocol.AudioOutputRoute
 import com.dsx.android.protocol.DualSenseOutputState
 import com.dsx.android.protocol.MicInputSource
@@ -102,6 +103,7 @@ object DsxRuntime {
             controllerManager = DualSenseControllerManager(appCtx)
             shizukuBridge = ShizukuHidHostBridge(appCtx)
             audioManager = DualSenseAudioManager(appCtx)
+            GameProfileEngine.attachContext(appCtx)
             profileStorage = ProfileStorage(appCtx)
             val custom = profileStorage.loadCustomProfiles()
             _profiles.value = BuiltInProfiles.list + custom

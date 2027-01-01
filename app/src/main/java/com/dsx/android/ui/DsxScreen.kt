@@ -454,6 +454,14 @@ private fun ProfilesTab(
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
+                Text(
+                    text = "Окно: ${gameState.foregroundPackage} • Кнопка: ${gameState.lastKeySeen} • Guard: #${gameState.keepAliveCount}",
+                    color = Ps5TextSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             // 4 Dynamic Weapons (D-Pad ↑ ↓ ← →)
@@ -493,6 +501,20 @@ private fun ProfilesTab(
                 Text("Эффекты погружения Tomb Raider", color = Ps5TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
 
+                Ps5SwitchRow(
+                    title = "🛡️ Анти-сброс курков (Keep-Alive 650 мс)",
+                    subtitle = "Удерживает курки и RGB поверх сигналов самой игры + не даёт OriginOS усыпить DSX",
+                    checked = gameState.antiOverwriteGuard,
+                    onCheckedChange = { GameProfileEngine.setAntiOverwriteGuard(it) }
+                )
+                Spacer(Modifier.height(6.dp))
+                Ps5SwitchRow(
+                    title = "Кнопка Create (Share) переключает оружие",
+                    subtitle = "Если игра забирает D-Pad как ось, жми Create для смены оружия на лету",
+                    checked = gameState.createCyclesWeapon,
+                    onCheckedChange = { GameProfileEngine.setCreateCyclesWeapon(it) }
+                )
+                Spacer(Modifier.height(6.dp))
                 Ps5SwitchRow(
                     title = "🔥 Факел / Костёр (мерцание Lightbar)",
                     subtitle = "Живое оранжевое пламя на геймпаде, как на PS4/PS5",

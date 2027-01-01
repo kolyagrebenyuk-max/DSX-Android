@@ -213,6 +213,23 @@ object GameOverlayManager {
         }
         toolsRow.addView(torchBtn)
 
+        val syncBtn = TextView(context).apply {
+            text = "↻ Синхр"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.rgb(86, 204, 242))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(40, 86, 204, 242))
+                cornerRadius = dp(12).toFloat()
+            }
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(6) }
+            setOnClickListener { GameProfileEngine.forceSyncActiveWeapon() }
+        }
+        toolsRow.addView(syncBtn)
+
         val closeBtn = TextView(context).apply {
             text = "✕ Скрыть"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -227,6 +244,14 @@ object GameOverlayManager {
         toolsRow.addView(closeBtn)
 
         container.addView(toolsRow)
+
+        val statusLine = TextView(context).apply {
+            text = "Кнопка: ${st.lastKeySeen} · Guard #${st.keepAliveCount}"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTextColor(Color.argb(180, 190, 210, 240))
+            setPadding(0, dp(4), 0, 0)
+        }
+        container.addView(statusLine)
     }
 
     fun hide() {
