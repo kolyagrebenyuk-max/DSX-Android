@@ -8,7 +8,7 @@ import android.bluetooth.BluetoothProfile
 import android.content.AttributionSource
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.IInterface
 import com.dsx.android.protocol.DualSenseOutputState
@@ -36,6 +36,12 @@ data class ShizukuBridgeStatus(
     val hidHostBound: Boolean = false,
     val hidHostMethods: List<String> = emptyList(),
     val lastResult: String = "Не отправлялось",
+    val txOkCount: Int = 0,
+    val txFailCount: Int = 0,
+    val lastTxOk: Boolean? = null,
+    val lastTxTimeMs: Long = 0L,
+    val lastTxError: String? = null,
+    val backgroundBlockedByOs: Boolean = false,
     val logs: List<String> = emptyList()
 )
 
@@ -46,11 +52,14 @@ class ShizukuHidHostBridge(private val context: Context) {
         private const val HID_REPORT_TYPE_OUTPUT: Byte = 2
         private const val SHELL_UID = 2000
         private const val SHELL_PACKAGE = "com.android.shell"
-        private const val MAX_LOGS = 80
+        private const val MAX_LOGS = 120
     }
 
     private val _status = MutableStateFlow(ShizukuBridgeStatus())
     val status: StateFlow<ShizukuBridgeStatus> = _status.asStateFlow()
+
+    /** Serializes all IBluetoothHidHost IPC transactions so parallel coroutines never race on btif_hh */
+    private val hidSendLock = Any()
 
     @Volatile
     private var hidHostProxyObject: BluetoothProfile? = null
@@ -60,6 +69,15 @@ class ShizukuHidHostBridge(private val context: Context) {
 
     @Volatile
     private var shizukuHidHostService: Any? = null
+
+    @Volatile
+    private var consecutiveFailures = 0
+
+    @Volatile
+    private var lastSilentErrorLogMs = 0L
+
+    @Volatile
+    private var lastAutoRebindMs = 0L
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -119,7 +137,8 @@ class ShizukuHidHostBridge(private val context: Context) {
         _status.value = _status.value.copy(
             shizukuAvailable = available,
             shizukuPermissionGranted = granted,
-            shizukuUid = uid
+            shizukuUid = uid,
+            backgroundBlockedByOs = if (granted) false else _status.value.backgroundBlockedByOs
         )
 
         if (granted && rawHidHostBinder != null && shizukuHidHostService == null) {
@@ -176,7 +195,7 @@ class ShizukuHidHostBridge(private val context: Context) {
                 rawHidHostBinder = null
                 shizukuHidHostService = null
                 _status.value = _status.value.copy(hidHostBound = false)
-                log("Профиль BluetoothHidHost отключён")
+                log("Профиль BluetoothHidHost отключён системой — переподключаюсь...")
             }
         }
 
@@ -192,7 +211,6 @@ class ShizukuHidHostBridge(private val context: Context) {
     }
 
     private fun extractBinderFromProxy(proxy: Any): IBinder? {
-        // 1. Direct getService() method on BluetoothHidHost
         runCatching {
             val getService = proxy.javaClass.getDeclaredMethod("getService")
             getService.isAccessible = true
@@ -201,7 +219,6 @@ class ShizukuHidHostBridge(private val context: Context) {
             if (svc is IBinder) return svc
         }
 
-        // 2. Walk fields on BluetoothHidHost (including mProfileConnector -> getService())
         var cls: Class<*>? = proxy.javaClass
         while (cls != null && cls != Any::class.java) {
             for (field in cls.declaredFields) {
@@ -234,7 +251,7 @@ class ShizukuHidHostBridge(private val context: Context) {
             log("Оборачиваю IBluetoothHidHost в ShizukuBinderWrapper (UID=${Shizuku.getUid()})")
             ShizukuBinderWrapper(raw)
         } else {
-            log("Shizuku ещё не выдан — использую прямой Binder (может требовать BLUETOOTH_PRIVILEGED)")
+            log("Использую прямой Binder IBluetoothHidHost (без Shizuku)")
             raw
         }
 
@@ -252,7 +269,9 @@ class ShizukuHidHostBridge(private val context: Context) {
                 ?.distinct()
                 .orEmpty()
 
-            discovered.forEach { log("Найден метод: $it") }
+            if (_status.value.hidHostMethods.isEmpty()) {
+                discovered.forEach { log("Найден метод: $it") }
+            }
 
             _status.value = _status.value.copy(
                 hidHostBound = service != null,
@@ -265,8 +284,8 @@ class ShizukuHidHostBridge(private val context: Context) {
     }
 
     /**
-     * Sends a 78-byte DualSense 0x31 Bluetooth HID Output Report (with CRC-32) to the target device.
-     * Set [silent] = true for high-frequency 50Hz HD rumble / Audio-to-Haptics streams so logs aren't spammed.
+     * Sends a 78-byte DualSense 0x31 Bluetooth HID Output Report (with CRC-32).
+     * Even when [silent] = true, failures and OK<->FAIL transitions are ALWAYS recorded & logged!
      */
     fun sendDualSenseReport(
         device: BluetoothDevice,
@@ -274,19 +293,6 @@ class ShizukuHidHostBridge(private val context: Context) {
         transport: HidTransportMode = HidTransportMode.SEND_DATA,
         silent: Boolean = false
     ): Result<String> {
-        if (shizukuHidHostService == null && rawHidHostBinder != null) {
-            wrapHidHostBinderWithShizuku()
-        }
-        val service = shizukuHidHostService
-        if (service == null) {
-            if (!silent) {
-                val msg = "Ошибка: IBluetoothHidHost не подключён"
-                log(msg)
-                _status.value = _status.value.copy(lastResult = msg)
-            }
-            return Result.failure(IllegalStateException("IBluetoothHidHost не подключён"))
-        }
-
         val packet = DualSenseProtocol.buildBluetoothOutputReport(state)
         return sendRawBluetoothPacket(device, packet, transport, silent) { summary ->
             "$summary L2=${state.leftTrigger.mode.name}, R2=${state.rightTrigger.mode.name}"
@@ -294,7 +300,8 @@ class ShizukuHidHostBridge(private val context: Context) {
     }
 
     /**
-     * Sends any pre-built raw DualSense Bluetooth HID report (0x31 78B or 0x32 142B).
+     * Thread-safe serialized raw Bluetooth HID sender (0x31 78B / 0x32 142B / 0x36 398B).
+     * Detects false/rejected returns, logs background failures (rate-limited), and auto-rebinds dead proxies!
      */
     fun sendRawBluetoothPacket(
         device: BluetoothDevice,
@@ -302,18 +309,16 @@ class ShizukuHidHostBridge(private val context: Context) {
         transport: HidTransportMode = HidTransportMode.SEND_DATA,
         silent: Boolean = false,
         detailSuffix: ((String) -> String)? = null
-    ): Result<String> {
+    ): Result<String> = synchronized(hidSendLock) {
         if (shizukuHidHostService == null && rawHidHostBinder != null) {
             wrapHidHostBinderWithShizuku()
         }
         val service = shizukuHidHostService
         if (service == null) {
-            if (!silent) {
-                val msg = "Ошибка: IBluetoothHidHost не подключён"
-                log(msg)
-                _status.value = _status.value.copy(lastResult = msg)
-            }
-            return Result.failure(IllegalStateException("IBluetoothHidHost не подключён"))
+            triggerAutoRebindIfAllowed("IBluetoothHidHost == null")
+            val msg = "ОШИБКА: IBluetoothHidHost не подключён"
+            recordTxFailure(msg, isSecurityError = false, silent = silent)
+            return Result.failure(IllegalStateException(msg))
         }
 
         val hexPayload = DualSenseProtocol.toHexString(packet)
@@ -336,70 +341,133 @@ class ShizukuHidHostBridge(private val context: Context) {
                     hexReport = hexPayload
                 )
             }
+
+            // CRITICAL: Android HidHostService returns async=false or "false" when it REJECTS a packet!
+            val rejected = resultText.equals("false", ignoreCase = true) ||
+                resultText.contains("async=false", ignoreCase = true) ||
+                resultText.equals("null result", ignoreCase = true)
+
+            if (rejected) {
+                throw IllegalStateException("BT стек отклонил пакет ($resultText)")
+            }
+
             val summary = "OK [${transport.name}]: $resultText (len=${packet.size}B)"
+            val wasFailing = _status.value.lastTxOk == false
+            consecutiveFailures = 0
+
+            val cur = _status.value
+            _status.value = cur.copy(
+                lastResult = if (!silent || wasFailing) summary else cur.lastResult,
+                txOkCount = cur.txOkCount + 1,
+                lastTxOk = true,
+                lastTxTimeMs = System.currentTimeMillis(),
+                lastTxError = null,
+                backgroundBlockedByOs = false
+            )
+
             if (!silent) {
                 log(detailSuffix?.invoke(summary) ?: summary)
                 log("HEX[0..15]: ${hexPayload.take(32)}... CRC=${hexPayload.takeLast(8)}")
-                _status.value = _status.value.copy(lastResult = summary)
+            } else if (wasFailing) {
+                log("BT передача восстановлена: $summary")
             }
             summary
         }.onFailure { err ->
             val root = err.cause ?: err
+            val isSec = root is SecurityException
+            val isDead = root is DeadObjectException
             val msg = "ОШИБКА [${transport.name}]: ${root.javaClass.simpleName}: ${root.message}"
-            if (!silent) {
-                log(msg)
-                _status.value = _status.value.copy(lastResult = msg)
-            }
-        }
-    }
 
-    /**
-     * Experimental diagnostic: calls IBluetoothHidHost.getReport(INPUT, 0x31) to check if OriginOS
-     * allows reading incoming Bluetooth HID reports (such as DualSense BT Mic 0x31 sub-type 0x02).
-     */
-    fun probeBluetoothInputReport(device: BluetoothDevice, reportId: Byte = 0x31): Result<String> {
-        if (shizukuHidHostService == null && rawHidHostBinder != null) {
-            wrapHidHostBinderWithShizuku()
-        }
-        val service = shizukuHidHostService
-            ?: return Result.failure(IllegalStateException("IBluetoothHidHost не подключён"))
+            consecutiveFailures++
+            recordTxFailure(msg, isSecurityError = isSec, silent = silent)
 
-        return runCatching {
-            val candidates = service.javaClass.methods.filter { it.name == "getReport" }
-            if (candidates.isEmpty()) throw NoSuchMethodException("getReport не найден")
-            val method = candidates.first()
-            val paramTypes = method.parameterTypes
-            var receiverObj: Any? = null
-            val args = arrayOfNulls<Any>(paramTypes.size)
-            var byteIdx = 0
-            for (i in paramTypes.indices) {
-                val type = paramTypes[i]
-                args[i] = when {
-                    type == BluetoothDevice::class.java -> device
-                    type == Byte::class.javaPrimitiveType || type == Byte::class.java -> {
-                        val v = if (byteIdx == 0) 1.toByte() /* INPUT */ else reportId
-                        byteIdx++
-                        v
-                    }
-                    type == Int::class.javaPrimitiveType || type == Int::class.java -> 78
-                    type == AttributionSource::class.java -> buildShellAttributionSource()
-                    type.name.endsWith("SynchronousResultReceiver") -> {
-                        receiverObj = createSynchronousResultReceiver(type)
-                        receiverObj
-                    }
-                    else -> throw UnsupportedOperationException("Параметр ${type.name}")
+            if (isDead || consecutiveFailures == 2 || (consecutiveFailures > 2 && consecutiveFailures % 8 == 0)) {
+                if (isDead) {
+                    shizukuHidHostService = null
+                    rawHidHostBinder = null
                 }
+                triggerAutoRebindIfAllowed(root.javaClass.simpleName)
             }
-            val res = method.invoke(service, *args)
-            val text = if (receiverObj != null) awaitSynchronousResult(receiverObj) else (res?.toString() ?: "void")
-            val summary = "getReport(0x31): $text (Примечание: поток 48кГц BT-микрофона перехватывается ядром hid-playstation)"
-            log(summary)
-            summary
-        }.onFailure { err ->
-            val root = err.cause ?: err
-            log("getReport(0x31) ошибка: ${root.javaClass.simpleName}: ${root.message}")
         }
     }
+
+    private fun recordTxFailure(msg: String, isSecurityError: Boolean, silent: Boolean) {
+        val now = System.currentTimeMillis()
+        val cur = _status.value
+        val stateChangedToFail = cur.lastTxOk != false
+        val shizukuGranted = cur.shizukuPermissionGranted
+        val osBlocked = isSecurityError && !shizukuGranted
+
+        _status.value = cur.copy(
+            lastResult = msg,
+            txFailCount = cur.txFailCount + 1,
+            lastTxOk = false,
+            lastTxTimeMs = now,
+            lastTxError = if (osBlocked) "OriginOS заблокировал BT в фоне (нужен Shizuku)" else msg,
+            backgroundBlockedByOs = cur.backgroundBlockedByOs || osBlocked
+        )
+
+        if (!silent || stateChangedToFail || (now - lastSilentErrorLogMs > 3000L)) {
+            lastSilentErrorLogMs = now
+            log(msg)
+            if (osBlocked) {
+                log("⚠ OriginOS требует привилегий для BT в фоне: включи Shizuku (UID 2000) для 100% обхода!")
+            }
+        }
+    }
+
+    private fun triggerAutoRebindIfAllowed(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoRebindMs < 4000L) return
+        lastAutoRebindMs = now
+        log("Авто-переподключение BluetoothHidHost ($reason)...")
+        bindBluetoothHidHostProxy()
+    }
+
+    fun probeBluetoothInputReport(device: BluetoothDevice, reportId: Byte = 0x31): Result<String> =
+        synchronized(hidSendLock) {
+            if (shizukuHidHostService == null && rawHidHostBinder != null) {
+                wrapHidHostBinderWithShizuku()
+            }
+            val service = shizukuHidHostService
+                ?: return Result.failure(IllegalStateException("IBluetoothHidHost не подключён"))
+
+            return runCatching {
+                val candidates = service.javaClass.methods.filter { it.name == "getReport" }
+                if (candidates.isEmpty()) throw NoSuchMethodException("getReport не найден")
+                val method = candidates.first()
+                val paramTypes = method.parameterTypes
+                var receiverObj: Any? = null
+                val args = arrayOfNulls<Any>(paramTypes.size)
+                var byteIdx = 0
+                for (i in paramTypes.indices) {
+                    val type = paramTypes[i]
+                    args[i] = when {
+                        type == BluetoothDevice::class.java -> device
+                        type == Byte::class.javaPrimitiveType || type == Byte::class.java -> {
+                            val v = if (byteIdx == 0) 1.toByte() /* INPUT */ else reportId
+                            byteIdx++
+                            v
+                        }
+                        type == Int::class.javaPrimitiveType || type == Int::class.java -> 78
+                        type == AttributionSource::class.java -> buildShellAttributionSource()
+                        type.name.endsWith("SynchronousResultReceiver") -> {
+                            receiverObj = createSynchronousResultReceiver(type)
+                            receiverObj
+                        }
+                        else -> throw UnsupportedOperationException("Параметр ${type.name}")
+                    }
+                }
+                val res = method.invoke(service, *args)
+                val text = if (receiverObj != null) awaitSynchronousResult(receiverObj) else (res?.toString() ?: "void")
+                val summary = "getReport(0x31): $text (Примечание: поток 48кГц BT-микрофона перехватывается ядром hid-playstation)"
+                log(summary)
+                summary
+            }.onFailure { err ->
+                val root = err.cause ?: err
+                log("getReport(0x31) ошибка: ${root.javaClass.simpleName}: ${root.message}")
+            }
+        }
 
     private fun invokeHidMethod(
         service: Any,
@@ -413,7 +481,6 @@ class ShizukuHidHostBridge(private val context: Context) {
             throw NoSuchMethodException("Метод $methodName не найден в IBluetoothHidHost")
         }
 
-        // Prefer the method matching all available parameters cleanly
         val method: Method = candidates.first()
         val paramTypes = method.parameterTypes
         var receiverObj: Any? = null
@@ -455,9 +522,9 @@ class ShizukuHidHostBridge(private val context: Context) {
         val pkg = if (uid == 0) "root" else SHELL_PACKAGE
 
         return runCatching {
-            val builder = AttributionSource.Builder(uid)
+            AttributionSource.Builder(uid)
                 .setPackageName(pkg)
-            builder.build()
+                .build()
         }.getOrElse {
             log("Fallback AttributionSource: ${it.message}")
             context.attributionSource
@@ -465,13 +532,11 @@ class ShizukuHidHostBridge(private val context: Context) {
     }
 
     private fun createSynchronousResultReceiver(receiverClass: Class<*>): Any {
-        // Android 13+: SynchronousResultReceiver.get() static factory
         runCatching {
             val getMethod = receiverClass.getMethod("get")
             val instance = getMethod.invoke(null)
             if (instance != null) return instance
         }
-        // Fallback: no-arg constructor
         val ctor = receiverClass.getDeclaredConstructor()
         ctor.isAccessible = true
         return ctor.newInstance()
@@ -480,7 +545,7 @@ class ShizukuHidHostBridge(private val context: Context) {
     private fun awaitSynchronousResult(receiver: Any): String {
         return runCatching {
             val awaitMethod = receiver.javaClass.getMethod("awaitResultNoInterrupt", Duration::class.java)
-            val result = awaitMethod.invoke(receiver, Duration.ofMillis(1500))
+            val result = awaitMethod.invoke(receiver, Duration.ofMillis(1200))
                 ?: return "null result"
             val getValueMethod = result.javaClass.getMethod("getValue", Any::class.java)
             val value = getValueMethod.invoke(result, false)

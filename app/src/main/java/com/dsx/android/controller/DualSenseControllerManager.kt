@@ -66,6 +66,9 @@ class DualSenseControllerManager(private val context: Context) : InputManager.In
     @Volatile
     private var sensorManager: SensorManager? = null
 
+    @Volatile
+    private var foregroundActive: Boolean = false
+
     private val gyroListener = object : SensorEventListener {
         private var lastEmitMs = 0L
         override fun onSensorChanged(event: SensorEvent) {
@@ -189,13 +192,41 @@ class DualSenseControllerManager(private val context: Context) : InputManager.In
             val lm = inputDevice.lightsManager
             rgbLight = lm.lights.firstOrNull { it.hasRgbControl() } ?: lm.lights.firstOrNull()
         }
+        // Only register high-rate gyroscope while UI is visible!
+        // Holding an active SENSOR_DELAY_GAME listener in background triggers OriginOS power freezer!
+        if (foregroundActive) {
+            registerGyroOnly(inputDevice)
+        }
+    }
+
+    private fun registerGyroOnly(inputDevice: InputDevice) {
         runCatching {
             val sm = inputDevice.sensorManager
             val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
             if (gyro != null) {
+                sensorManager?.unregisterListener(gyroListener)
                 sensorManager = sm
                 sm.registerListener(gyroListener, gyro, SensorManager.SENSOR_DELAY_GAME)
             }
+        }
+    }
+
+    private fun unregisterGyroOnly() {
+        runCatching { sensorManager?.unregisterListener(gyroListener) }
+    }
+
+    /**
+     * Called by MainActivity.onResume(true) / onPause(false).
+     * Unregisters DualSense IMU sensor & releases LightsSession on minimize so OriginOS
+     * never freezes DSX for background sensor usage and hid-playstation never resets RGB/triggers!
+     */
+    fun setForegroundActive(active: Boolean) {
+        foregroundActive = active
+        if (active) {
+            activeInputDevice?.let { registerGyroOnly(it) }
+        } else {
+            unregisterGyroOnly()
+            releaseLightsSession()
         }
     }
 

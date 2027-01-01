@@ -12,8 +12,8 @@ android {
         applicationId = "com.dsx.android"
         minSdk = 31
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.9.2"
+        versionCode = 13
+        versionName = "1.9.3"
     }
 
     buildTypes {

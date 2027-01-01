@@ -161,6 +161,7 @@ object GameProfileEngine {
     private var recoilJob: Job? = null
     private var rifleAutoJob: Job? = null
     private var r2Held = false
+    private var lastL1DownMs = 0L
 
     @Volatile
     private var appContext: Context? = null
@@ -226,8 +227,8 @@ object GameProfileEngine {
     }
 
     fun activateGame(game: DynamicGameProfile, reason: String = "Активирован профиль: ${game.title}") {
-        // Start Foreground Service so OriginOS Game Mode NEVER freezes DSX in the background!
-        appContext?.let { runCatching { DsxForegroundService.startBackground(it) } }
+        // Ensure Foreground Service is running WITHOUT downgrading active MediaProjection!
+        appContext?.let { DsxForegroundService.ensureRunning(it) }
 
         val defaultWeapon = _state.value.activeWeapon?.takeIf { cur -> game.weapons.any { it.id == cur.id } }
             ?: game.weapons.first()
@@ -323,22 +324,24 @@ object GameProfileEngine {
     }
 
     /**
-     * Periodically re-applies the active weapon's triggers + Lightbar every 650 ms so that if
+     * Periodically re-applies the active weapon's triggers + Lightbar every 900 ms so that if
      * Tomb Raider (or Android hid-playstation) sends its own rumble/LED report, our DualSense
-     * triggers and Lightbar immediately snap right back without staying overwritten!
+     * triggers and Lightbar snap right back — while skipping whenever R2 is held or recoil is firing
+     * so WEAPON trigger modes NEVER re-arm mid-pull!
      */
     private fun ensureKeepAliveLoop() {
         if (keepAliveJob?.isActive == true) return
         keepAliveJob = scope.launch {
             while (isActive) {
-                delay(650)
+                delay(900)
                 val st = _state.value
                 if (!st.antiOverwriteGuard || st.activeGame == null) break
                 val weapon = st.activeWeapon ?: continue
-                // Skip if rifle rapid-fire is actively streaming frames right now
-                if (rifleAutoJob?.isActive == true) continue
-                sendWeaponStatePacket(weapon = weapon, rumbleLeft = null, rumbleRight = null, logPacket = false)
-                _state.value = _state.value.copy(keepAliveCount = st.keepAliveCount + 1)
+                if (r2Held || rifleAutoJob?.isActive == true || recoilJob?.isActive == true) continue
+                val ok = sendWeaponStatePacket(weapon = weapon, rumbleLeft = null, rumbleRight = null, logPacket = false)
+                if (ok) {
+                    _state.value = _state.value.copy(keepAliveCount = _state.value.keepAliveCount + 1)
+                }
             }
         }
     }
@@ -353,10 +356,11 @@ object GameProfileEngine {
         rumbleLeft: Int?,
         rumbleRight: Int?,
         logPacket: Boolean
-    ) {
+    ): Boolean {
         val rgb = currentOverrideRgb ?: weapon.rgb
         val shouldSetLightbar = !_state.value.torchFlameEnabled || currentOverrideRgb != null
 
+        var sentOk = false
         val dev = DsxRuntime.controllerManager.deviceInfo.value.bluetoothDevice
         if (dev != null) {
             val sendRumble = rumbleLeft != null && rumbleRight != null
@@ -376,18 +380,19 @@ object GameProfileEngine {
                 playerLeds = weapon.playerLeds,
                 enablePlayerLeds = true
             )
-            DsxRuntime.shizukuBridge.sendDualSenseReport(
+            sentOk = DsxRuntime.shizukuBridge.sendDualSenseReport(
                 device = dev,
                 state = pkt,
                 transport = DsxRuntime.settings.value.transportMode,
                 silent = !logPacket
-            )
+            ).isSuccess
         }
         if (shouldSetLightbar && !DsxRuntime.shizukuBridge.status.value.hidHostBound) {
             DsxRuntime.controllerManager.setNativeLightbarRgb(rgb.first, rgb.second, rgb.third)
         } else {
             DsxRuntime.controllerManager.releaseLightsSession()
         }
+        return sentOk
     }
 
     fun toggleTorchFlame() {
@@ -444,10 +449,17 @@ object GameProfileEngine {
             return
         }
 
-        // 3. L1 — Survival Instinct golden glow!
+        // 3. L1 — Survival Instinct golden glow! (Double-tap L1 toggles Torch Flame!)
         if (game.supportsSurvivalInstinct && keyCode == KeyEvent.KEYCODE_BUTTON_L1) {
             val weapon = _state.value.activeWeapon ?: return
             if (isDown && !_state.value.survivalInstinctActive) {
+                val now = System.currentTimeMillis()
+                if (game.supportsTorchFlame && (now - lastL1DownMs) in 120L..420L) {
+                    lastL1DownMs = 0L
+                    toggleTorchFlame()
+                    return
+                }
+                lastL1DownMs = now
                 currentOverrideRgb = Triple(255, 215, 0)
                 _state.value = _state.value.copy(
                     survivalInstinctActive = true,

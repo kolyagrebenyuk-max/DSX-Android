@@ -59,13 +59,17 @@ data class DsxSettings(
     val btSpeakerSoftwareGain: Float = 1.2f,
     /** Keeps triggers & RGB alive in background even when minimized or in fullscreen games */
     val backgroundKeepAliveEnabled: Boolean = true,
-    val backgroundServiceRunning: Boolean = false
+    val backgroundServiceRunning: Boolean = false,
+    val fgsStatusText: String = "Ожидание..."
 )
 
 object DsxRuntime {
 
     @Volatile
     private var initialized = false
+
+    lateinit var appContext: Context
+        private set
 
     lateinit var controllerManager: DualSenseControllerManager
         private set
@@ -102,6 +106,7 @@ object DsxRuntime {
         synchronized(this) {
             if (initialized) return
             val appCtx = context.applicationContext
+            appContext = appCtx
             controllerManager = DualSenseControllerManager(appCtx)
             shizukuBridge = ShizukuHidHostBridge(appCtx)
             audioManager = DualSenseAudioManager(appCtx)
@@ -148,8 +153,8 @@ object DsxRuntime {
             controllerManager.releaseLightsSession()
         }
 
-        // Always ensure Foreground Service is running so OriginOS never kills/resets on minimize!
-        runCatching { DsxForegroundService.startBackground(context) }
+        // Always ensure Foreground Service is running WITHOUT downgrading active MediaProjection!
+        DsxForegroundService.ensureRunning(context)
 
         shizukuBridge.log("Применён профиль: ${profile.name}")
         return applyTriggersNow(includeLightbar = true)
@@ -245,11 +250,12 @@ object DsxRuntime {
      * Silent background keep-alive pulse: re-asserts active triggers, RGB & Player LEDs via 0x31
      * so minimizing DSX or switching into a fullscreen game NEVER resets DualSense state!
      */
-    fun sendBackgroundKeepAliveFrame() {
-        val dev = controllerManager.deviceInfo.value.bluetoothDevice ?: return
+    fun sendBackgroundKeepAliveFrame(): Result<String> {
+        val dev = controllerManager.deviceInfo.value.bluetoothDevice
+            ?: return Result.failure(IllegalStateException("Нет BT DualSense"))
         if (!shizukuBridge.status.value.hidHostBound) {
             shizukuBridge.bindBluetoothHidHostProxy()
-            return
+            return Result.failure(IllegalStateException("HidHost переподключается"))
         }
         val s = _settings.value
         val packetState = DualSenseOutputState(
@@ -266,7 +272,40 @@ object DsxRuntime {
             enableMuteLed = true,
             muteLed = s.muteLedMode.byteValue
         )
-        shizukuBridge.sendDualSenseReport(dev, packetState, s.transportMode, silent = true)
+        return shizukuBridge.sendDualSenseReport(dev, packetState, s.transportMode, silent = true)
+    }
+
+    /**
+     * Quick diagnostic pulse triggered from the Floating Mini-HUD while DSX is minimized
+     * so the user can immediately confirm whether Bluetooth 0x31 works in the background!
+     */
+    fun sendBackgroundDiagnosticPulse(): Result<String> {
+        val dev = controllerManager.deviceInfo.value.bluetoothDevice
+            ?: return Result.failure(IllegalStateException("DualSense BT не найден"))
+        val s = _settings.value
+        val packetState = DualSenseOutputState(
+            leftTrigger = s.leftTrigger,
+            rightTrigger = s.rightTrigger,
+            enableTriggers = true,
+            enableRumble = true,
+            useImprovedHdRumble = true,
+            rumbleLeft = 140,
+            rumbleRight = 210,
+            lightbarRed = s.lightbarRed,
+            lightbarGreen = s.lightbarGreen,
+            lightbarBlue = s.lightbarBlue,
+            enableLightbar = true,
+            playerLeds = s.playerLeds,
+            enablePlayerLeds = true
+        )
+        val res = shizukuBridge.sendDualSenseReport(dev, packetState, s.transportMode, silent = false)
+        if (res.isSuccess) {
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                val stopState = packetState.copy(rumbleLeft = 0, rumbleRight = 0)
+                shizukuBridge.sendDualSenseReport(dev, stopState, s.transportMode, silent = true)
+            }, 95L)
+        }
+        return res
     }
 
     fun applyAudioControlsNow(): Result<String> {

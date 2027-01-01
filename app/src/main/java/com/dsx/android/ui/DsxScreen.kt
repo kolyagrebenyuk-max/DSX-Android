@@ -217,6 +217,7 @@ fun DsxMainScreen(
                         0 -> ProfilesTab(
                             context = context,
                             deviceInfo = deviceInfo,
+                            shizukuStatus = shizukuStatus,
                             settings = settings,
                             profiles = profiles,
                             activeProfileId = activeProfileId,
@@ -248,6 +249,7 @@ fun DsxMainScreen(
                             context = context,
                             deviceInfo = deviceInfo,
                             shizukuStatus = shizukuStatus,
+                            settings = settings,
                             gamepadInput = gamepadInput
                         )
                     }
@@ -359,6 +361,7 @@ private fun Ps5TopStatusBar(
 private fun ProfilesTab(
     context: Context,
     deviceInfo: DualSenseDeviceInfo,
+    shizukuStatus: ShizukuBridgeStatus,
     settings: DsxSettings,
     profiles: List<DsxProfile>,
     activeProfileId: String?,
@@ -383,45 +386,63 @@ private fun ProfilesTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // OriginOS / Android Background Protection Banner (shows if battery optimization can freeze DSX!)
-        if (!batteryIgnored) {
+        // OriginOS / Android Background Protection & Live Health Banner
+        if (!batteryIgnored || !settings.backgroundServiceRunning || shizukuStatus.backgroundBlockedByOs || shizukuStatus.lastTxOk == false) {
             Ps5GlassCard(focused = true, paddingDp = 12) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Защита фона OriginOS / Android",
-                            color = Ps5Amber,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        Text(
-                            "Разреши «Без ограничений», чтобы при сворачивании DSX не отключался",
-                            color = Ps5TextSecondary,
-                            fontSize = 11.sp
+                Text(
+                    if (shizukuStatus.backgroundBlockedByOs) "OriginOS заблокировал BT в фоне!" else "Защита работы в фоне (OriginOS / Android)",
+                    color = if (shizukuStatus.backgroundBlockedByOs || shizukuStatus.lastTxOk == false) Ps5Error else Ps5Amber,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    when {
+                        shizukuStatus.backgroundBlockedByOs ->
+                            "Система отклонила пакет 0x31 после сворачивания без привилегий. Включи Shizuku (кнопка вверху) для полного обхода!"
+                        !shizukuStatus.lastTxError.isNullOrBlank() ->
+                            "Последняя ошибка BT: ${shizukuStatus.lastTxError}"
+                        else ->
+                            "Для iQOO OriginOS: 1) Батарея → Высокое потребление в фоне  2) Автозапуск → ВКЛ  3) Поставь замок 🔒 на DSX в недавних!"
+                    },
+                    color = Ps5TextSecondary,
+                    fontSize = 11.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (!batteryIgnored) {
+                        Ps5SecondaryPillButton(
+                            text = "Батарея (Без огр.)",
+                            selected = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                runCatching {
+                                    val intent = Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:${context.packageName}")
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                }.onFailure {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                                batteryIgnored = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                            }
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
                     Ps5SecondaryPillButton(
-                        text = "Разрешить",
-                        selected = true,
+                        text = "Автозапуск / OriginOS",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             runCatching {
                                 val intent = Intent(
-                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                     Uri.parse("package:${context.packageName}")
                                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 context.startActivity(intent)
-                            }.onFailure {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
                             }
-                            batteryIgnored = powerManager.isIgnoringBatteryOptimizations(context.packageName)
                         }
                     )
                 }
@@ -551,15 +572,15 @@ private fun ProfilesTab(
                 Spacer(Modifier.height(8.dp))
 
                 Ps5SwitchRow(
-                    title = "🛡️ Анти-сброс курков (Keep-Alive 650 мс)",
-                    subtitle = "Удерживает курки и RGB поверх сигналов самой игры + не даёт OriginOS усыпить DSX",
+                    title = "🛡️ Анти-сброс курков (Keep-Alive 900 мс)",
+                    subtitle = "Удерживает курки и RGB поверх сигналов игры (не дёргает курок при нажатом R2)",
                     checked = gameState.antiOverwriteGuard,
                     onCheckedChange = { GameProfileEngine.setAntiOverwriteGuard(it) }
                 )
                 Spacer(Modifier.height(6.dp))
                 Ps5SwitchRow(
                     title = "Кнопка Create (Share) переключает оружие",
-                    subtitle = "Если игра забирает D-Pad как ось, жми Create для смены оружия на лету",
+                    subtitle = "Android скрывает крестовину D-Pad в фоне — жми Create или мини-HUD для смены оружия! Двойной L1 = Факел 🔥",
                     checked = gameState.createCyclesWeapon,
                     onCheckedChange = { GameProfileEngine.setCreateCyclesWeapon(it) }
                 )
@@ -922,7 +943,7 @@ private fun TriggersTab(
         Ps5GlassCard {
             Ps5SwitchRow(
                 title = "🛡️ Удерживать курки и RGB в фоне",
-                subtitle = "Переотправляет пакет 0x31 каждые 750 мс при сворачивании DSX",
+                subtitle = "Бережно поддерживает пакет 0x31 каждые 1.2 сек (авто-пауза при звуке/вибро)",
                 checked = settings.backgroundKeepAliveEnabled,
                 onCheckedChange = { v -> DsxRuntime.updateSettings { it.copy(backgroundKeepAliveEnabled = v) } }
             )
@@ -1426,7 +1447,7 @@ private fun LightbarAndAudioTab(
                         onClick = {
                             DsxRuntime.updateSettings { it.copy(lightbarAnimation = mode) }
                             if (mode != LightbarAnimationMode.STATIC) {
-                                DsxForegroundService.startBackground(context)
+                                DsxForegroundService.ensureRunning(context)
                             }
                         }
                     )
@@ -1622,8 +1643,13 @@ private fun DiagnosticsTab(
     context: Context,
     deviceInfo: DualSenseDeviceInfo,
     shizukuStatus: ShizukuBridgeStatus,
+    settings: DsxSettings,
     gamepadInput: GamepadInputState
 ) {
+    val gameState by GameProfileEngine.state.collectAsState()
+    val powerManager = remember(context) { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
+    val batteryIgnored = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1641,7 +1667,24 @@ private fun DiagnosticsTab(
                 Text("BT HID", color = Ps5TextSecondary, fontSize = 11.sp)
                 Spacer(Modifier.height(4.dp))
                 Text(if (shizukuStatus.hidHostBound) "Активен" else "Ожидание", color = if (shizukuStatus.hidHostBound) Ps5Success else Ps5Amber, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
-                Text("Моторы: ${deviceInfo.vibratorCount}", color = Ps5TextSecondary, fontSize = 11.sp)
+                Text("TX ✓${shizukuStatus.txOkCount} / ✗${shizukuStatus.txFailCount}", color = if (shizukuStatus.txFailCount > 0) Ps5Error else Ps5GlowCyan, fontSize = 11.sp)
+            }
+        }
+
+        Ps5GlassCard {
+            Text("Статус фоновой службы (OriginOS / Android)", color = Ps5TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Spacer(Modifier.height(6.dp))
+            InfoRow("Foreground Service", settings.fgsStatusText)
+            InfoRow("Исключение батареи", if (batteryIgnored) "Разрешено ✓" else "Ограничено ✗")
+            InfoRow("Движок игр (Accessibility)", if (gameState.accessibilityEnabled) "Активен ✓" else "Выключен ✗")
+            InfoRow("Последний BT пакет", when (shizukuStatus.lastTxOk) {
+                true -> "Доставлен ✓"
+                false -> "ОШИБКА ✗"
+                null -> "Не отправлялся"
+            })
+            if (!shizukuStatus.lastTxError.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(shizukuStatus.lastTxError, color = Ps5Error, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
             }
         }
 

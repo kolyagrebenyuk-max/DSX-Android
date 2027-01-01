@@ -16,6 +16,7 @@ import com.dsx.android.controller.BluetoothAudioHub
 import com.dsx.android.data.DsxRuntime
 import com.dsx.android.game.GameProfileEngine
 import com.dsx.android.service.DsxForegroundService
+import com.dsx.android.service.DsxGameEngineService
 import com.dsx.android.ui.DsxMainScreen
 import com.dsx.android.ui.theme.DsxTheme
 import kotlin.math.abs
@@ -27,7 +28,7 @@ class MainActivity : ComponentActivity() {
     ) {
         DsxRuntime.controllerManager.scanControllers()
         DsxRuntime.shizukuBridge.bindBluetoothHidHostProxy()
-        runCatching { DsxForegroundService.startBackground(this) }
+        DsxForegroundService.ensureRunning(this)
     }
 
     private val mediaProjectionLauncher = registerForActivityResult(
@@ -53,7 +54,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         DsxRuntime.init(applicationContext)
         requestRequiredPermissions()
-        runCatching { DsxForegroundService.startBackground(this) }
 
         setContent {
             DsxTheme {
@@ -68,15 +68,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        DsxRuntime.controllerManager.setForegroundActive(true)
         DsxRuntime.controllerManager.scanControllers()
         DsxRuntime.shizukuBridge.refreshShizukuState()
+        DsxGameEngineService.syncAccessibilityState(this)
+        DsxForegroundService.ensureRunning(this)
     }
 
     override fun onPause() {
         super.onPause()
-        // Release any native LightsSession before minimizing so Android doesn't send a reset packet!
-        DsxRuntime.controllerManager.releaseLightsSession()
-        runCatching { DsxForegroundService.startBackground(this) }
+        // CRITICAL: Unregister high-rate IMU gyro sensor AND close any LightsSession on minimize
+        // so OriginOS never freezes DSX for background sensors and hid-playstation doesn't send a reset!
+        // Also DO NOT call startBackground() here — it would downgrade an active MediaProjection!
+        DsxRuntime.controllerManager.setForegroundActive(false)
     }
 
     private fun isGamepadSource(source: Int): Boolean {

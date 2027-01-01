@@ -11,6 +11,7 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.dsx.android.data.DsxRuntime
+import com.dsx.android.service.DsxForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -65,11 +66,15 @@ object BluetoothAudioHub {
     val state: StateFlow<BtAudioHubState> = _state.asStateFlow()
 
     fun stopAll() {
+        val wasIntercom = _state.value.intercomActive
         activeJob?.cancel()
         activeJob = null
         BluetoothSpeaker0x36Engine.stopTest()
         BluetoothSpeaker0x36Engine.resetLiveEncoder()
         _state.value = BtAudioHubState()
+        if (wasIntercom) {
+            runCatching { DsxForegroundService.setIntercomActive(DsxRuntime.appContext, false) }
+        }
     }
 
     fun playSoundEffect(effect: BtSoundEffect) {
@@ -200,6 +205,7 @@ object BluetoothAudioHub {
         HdHapticsEngine.stopPattern()
 
         _state.value = _state.value.copy(intercomActive = true, intercomLevel = 0f)
+        runCatching { DsxForegroundService.setIntercomActive(DsxRuntime.appContext, true) }
         DsxRuntime.shizukuBridge.log("Рация (Мик телефона → BT динамик DualSense 0x36) запущена")
 
         activeJob = scope.launch {
@@ -279,6 +285,7 @@ object BluetoothAudioHub {
                 runCatching { recorder.release() }
                 flushSilence()
                 _state.value = _state.value.copy(intercomActive = false, intercomLevel = 0f)
+                runCatching { DsxForegroundService.setIntercomActive(DsxRuntime.appContext, false) }
             }
         }
     }
