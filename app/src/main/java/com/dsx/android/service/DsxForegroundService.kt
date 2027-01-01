@@ -19,13 +19,17 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.dsx.android.MainActivity
+import com.dsx.android.controller.BluetoothAudioHub
 import com.dsx.android.controller.BluetoothSpeaker0x36Engine
 import com.dsx.android.controller.HapticDriverMode
+import com.dsx.android.controller.HdHapticsEngine
 import com.dsx.android.controller.WaveHaptics0x32Engine
 import com.dsx.android.data.DsxRuntime
 import com.dsx.android.data.LightbarAnimationMode
+import com.dsx.android.game.GameProfileEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -85,13 +89,34 @@ class DsxForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var lightJob: Job? = null
+    private var keepAliveJob: Job? = null
     private var audioJob: Job? = null
     private var mediaProjection: MediaProjection? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
         DsxRuntime.init(applicationContext)
         createNotificationChannel()
+        acquireCpuWakeLock()
+    }
+
+    private fun acquireCpuWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DSXAndroid::BackgroundGuard").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseCpuWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -109,6 +134,7 @@ class DsxForegroundService : Service() {
 
                 promoteForeground(withMediaProjection = true, subtitle = "Audio-to-Rumble и RGB активны")
                 ensureLightAnimationLoop()
+                ensureUniversalKeepAliveLoop()
                 if (resultCode == Activity.RESULT_OK && resultData != null) {
                     startAudioCapture(resultCode, resultData)
                 } else {
@@ -125,6 +151,9 @@ class DsxForegroundService : Service() {
                 stopAudioCapture()
                 lightJob?.cancel()
                 lightJob = null
+                keepAliveJob?.cancel()
+                keepAliveJob = null
+                releaseCpuWakeLock()
                 DsxRuntime.updateSettings {
                     it.copy(backgroundServiceRunning = false, audioHapticsEnabled = false)
                 }
@@ -134,8 +163,9 @@ class DsxForegroundService : Service() {
             }
 
             else -> {
-                promoteForeground(withMediaProjection = false, subtitle = "Фоновое управление DualSense")
+                promoteForeground(withMediaProjection = false, subtitle = "Защита профиля DualSense в фоне")
                 ensureLightAnimationLoop()
+                ensureUniversalKeepAliveLoop()
             }
         }
 
@@ -154,6 +184,35 @@ class DsxForegroundService : Service() {
         startForeground(NOTIFICATION_ID, notification, type)
     }
 
+    /**
+     * Universal Background Keep-Alive Guard:
+     * Keeps your triggers, RGB, and Player LEDs rock-solid after minimizing DSX Android!
+     * Automatically pauses whenever high-rate 0x32/0x36/game-recoil streams are active.
+     */
+    private fun ensureUniversalKeepAliveLoop() {
+        if (keepAliveJob?.isActive == true) return
+        keepAliveJob = serviceScope.launch {
+            while (isActive) {
+                delay(750)
+                val s = DsxRuntime.settings.value
+                if (!s.backgroundKeepAliveEnabled) continue
+                val gameState = GameProfileEngine.state.value
+                // GameProfileEngine has its own keep-alive when a dynamic game profile is active
+                if (gameState.activeGame != null) continue
+                // Don't interrupt active 0x36 BT speaker / 0x32 wave / HD pattern demos
+                val btAudioBusy = s.btSpeakerStreamEnabled && s.audioHapticsEnabled
+                val demoBusy = BluetoothSpeaker0x36Engine.activeTest.value != null ||
+                    BluetoothAudioHub.state.value.filePlaying ||
+                    BluetoothAudioHub.state.value.intercomActive ||
+                    WaveHaptics0x32Engine.playingDemo.value != null ||
+                    HdHapticsEngine.playingPattern.value != null
+                if (btAudioBusy || demoBusy) continue
+
+                DsxRuntime.sendBackgroundKeepAliveFrame()
+            }
+        }
+    }
+
     private fun ensureLightAnimationLoop() {
         if (lightJob?.isActive == true) return
         lightJob = serviceScope.launch {
@@ -161,32 +220,35 @@ class DsxForegroundService : Service() {
             while (isActive) {
                 val s = DsxRuntime.settings.value
                 val dev = DsxRuntime.controllerManager.deviceInfo.value
-                if (dev.isConnected) {
+                val gameActive = GameProfileEngine.state.value.activeGame != null
+                if ((dev.isConnected || dev.bluetoothDevice != null) && !gameActive) {
                     when (s.lightbarAnimation) {
                         LightbarAnimationMode.STATIC -> {
-                            delay(400)
+                            delay(450)
                         }
 
                         LightbarAnimationMode.RAINBOW -> {
-                            phase = (phase + 3f) % 360f
+                            phase = (phase + 4f) % 360f
                             val rgb = Color.HSVToColor(floatArrayOf(phase, 1f, 1f))
-                            DsxRuntime.controllerManager.setNativeLightbarRgb(
+                            DsxRuntime.applyLightbarColor(
                                 Color.red(rgb),
                                 Color.green(rgb),
-                                Color.blue(rgb)
+                                Color.blue(rgb),
+                                silent = true
                             )
-                            delay(45)
+                            delay(65)
                         }
 
                         LightbarAnimationMode.BREATHING -> {
-                            phase = (phase + 0.09f) % (2f * Math.PI.toFloat())
+                            phase = (phase + 0.11f) % (2f * Math.PI.toFloat())
                             val factor = 0.12f + 0.88f * ((sin(phase) + 1f) * 0.5f)
-                            DsxRuntime.controllerManager.setNativeLightbarRgb(
+                            DsxRuntime.applyLightbarColor(
                                 (s.lightbarRed * factor).toInt(),
                                 (s.lightbarGreen * factor).toInt(),
-                                (s.lightbarBlue * factor).toInt()
+                                (s.lightbarBlue * factor).toInt(),
+                                silent = true
                             )
-                            delay(45)
+                            delay(65)
                         }
 
                         LightbarAnimationMode.BATTERY -> {
@@ -200,8 +262,8 @@ class DsxForegroundService : Service() {
                                     Triple(pulse, 0, 0)
                                 }
                             }
-                            DsxRuntime.controllerManager.setNativeLightbarRgb(r, g, b)
-                            delay(150)
+                            DsxRuntime.applyLightbarColor(r, g, b, silent = true)
+                            delay(180)
                         }
                     }
                 } else {
@@ -436,6 +498,8 @@ class DsxForegroundService : Service() {
     override fun onDestroy() {
         stopAudioCapture()
         lightJob?.cancel()
+        keepAliveJob?.cancel()
+        releaseCpuWakeLock()
         serviceScope.cancel()
         DsxRuntime.updateSettings { it.copy(backgroundServiceRunning = false) }
         super.onDestroy()

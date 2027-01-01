@@ -182,13 +182,12 @@ class DualSenseControllerManager(private val context: Context) : InputManager.In
     }
 
     private fun attachLightsAndSensors(inputDevice: InputDevice) {
+        // Detect if RGB light exists, but DO NOT hold a persistent LightsSession open!
+        // Holding an open LightsSession causes Android InputManagerService to send a reset 0x31
+        // packet via hid-playstation the instant our Activity minimizes!
         runCatching {
             val lm = inputDevice.lightsManager
-            val candidate = lm.lights.firstOrNull { it.hasRgbControl() } ?: lm.lights.firstOrNull()
-            if (candidate != null) {
-                rgbLight = candidate
-                lightsSession = lm.openSession()
-            }
+            rgbLight = lm.lights.firstOrNull { it.hasRgbControl() } ?: lm.lights.firstOrNull()
         }
         runCatching {
             val sm = inputDevice.sensorManager
@@ -200,9 +199,13 @@ class DualSenseControllerManager(private val context: Context) : InputManager.In
         }
     }
 
-    private fun releaseControllerResources() {
+    fun releaseLightsSession() {
         runCatching { lightsSession?.close() }
         lightsSession = null
+    }
+
+    private fun releaseControllerResources() {
+        releaseLightsSession()
         rgbLight = null
         runCatching { sensorManager?.unregisterListener(gyroListener) }
         sensorManager = null
@@ -210,12 +213,13 @@ class DualSenseControllerManager(private val context: Context) : InputManager.In
     }
 
     /**
-     * Native Android 12+ RGB Lightbar control over Bluetooth (no root required).
+     * Native Android 12+ RGB Lightbar control (fallback only when direct 0x31 HID is unavailable).
      */
     fun setNativeLightbarRgb(red: Int, green: Int, blue: Int): Boolean {
-        val session = lightsSession ?: return false
+        val dev = activeInputDevice ?: return false
         val light = rgbLight ?: return false
         return runCatching {
+            val session = lightsSession ?: dev.lightsManager.openSession().also { lightsSession = it }
             val color = Color.rgb(red.coerceIn(0, 255), green.coerceIn(0, 255), blue.coerceIn(0, 255))
             val state = LightState.Builder().setColor(color).build()
             val request = LightsRequest.Builder()

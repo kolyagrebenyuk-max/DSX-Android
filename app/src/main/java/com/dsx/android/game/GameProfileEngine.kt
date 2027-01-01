@@ -383,8 +383,10 @@ object GameProfileEngine {
                 silent = !logPacket
             )
         }
-        if (shouldSetLightbar) {
+        if (shouldSetLightbar && !DsxRuntime.shizukuBridge.status.value.hidHostBound) {
             DsxRuntime.controllerManager.setNativeLightbarRgb(rgb.first, rgb.second, rgb.third)
+        } else {
+            DsxRuntime.controllerManager.releaseLightsSession()
         }
     }
 
@@ -593,25 +595,29 @@ object GameProfileEngine {
 
     private fun applyQuickLightbarOnly(r: Int, g: Int, b: Int) {
         val weapon = _state.value.activeWeapon
-        DsxRuntime.controllerManager.setNativeLightbarRgb(r, g, b)
-        val dev = DsxRuntime.controllerManager.deviceInfo.value.bluetoothDevice ?: return
-        val pkt = DualSenseOutputState(
-            leftTrigger = weapon?.leftTrigger ?: TriggerConfig(),
-            rightTrigger = weapon?.rightTrigger ?: TriggerConfig(),
-            enableTriggers = weapon != null,
-            enableRumble = false,
-            lightbarRed = r,
-            lightbarGreen = g,
-            lightbarBlue = b,
-            enableLightbar = true,
-            playerLeds = weapon?.playerLeds ?: 0x04,
-            enablePlayerLeds = weapon != null
-        )
-        DsxRuntime.shizukuBridge.sendDualSenseReport(
-            device = dev,
-            state = pkt,
-            transport = DsxRuntime.settings.value.transportMode,
-            silent = true
-        )
+        val dev = DsxRuntime.controllerManager.deviceInfo.value.bluetoothDevice
+        if (dev != null && DsxRuntime.shizukuBridge.status.value.hidHostBound) {
+            DsxRuntime.controllerManager.releaseLightsSession()
+            val pkt = DualSenseOutputState(
+                leftTrigger = weapon?.leftTrigger ?: TriggerConfig(),
+                rightTrigger = weapon?.rightTrigger ?: TriggerConfig(),
+                enableTriggers = weapon != null,
+                enableRumble = false,
+                lightbarRed = r,
+                lightbarGreen = g,
+                lightbarBlue = b,
+                enableLightbar = true,
+                playerLeds = weapon?.playerLeds ?: 0x04,
+                enablePlayerLeds = weapon != null
+            )
+            DsxRuntime.shizukuBridge.sendDualSenseReport(
+                device = dev,
+                state = pkt,
+                transport = DsxRuntime.settings.value.transportMode,
+                silent = true
+            )
+        } else {
+            DsxRuntime.controllerManager.setNativeLightbarRgb(r, g, b)
+        }
     }
 }

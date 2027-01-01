@@ -57,6 +57,8 @@ data class DsxSettings(
     val btSpeakerWithHaptics: Boolean = true,
     val btSpeakerUseHeadsetJack: Boolean = false,
     val btSpeakerSoftwareGain: Float = 1.2f,
+    /** Keeps triggers & RGB alive in background even when minimized or in fullscreen games */
+    val backgroundKeepAliveEnabled: Boolean = true,
     val backgroundServiceRunning: Boolean = false
 )
 
@@ -136,15 +138,18 @@ object DsxRuntime {
             audioThreshold = profile.audioThreshold
         )
 
-        controllerManager.setNativeLightbarRgb(
-            profile.lightbarRed,
-            profile.lightbarGreen,
-            profile.lightbarBlue
-        )
-
-        if (profile.lightbarAnimation != LightbarAnimationMode.STATIC) {
-            DsxForegroundService.startBackground(context)
+        if (!shizukuBridge.status.value.hidHostBound) {
+            controllerManager.setNativeLightbarRgb(
+                profile.lightbarRed,
+                profile.lightbarGreen,
+                profile.lightbarBlue
+            )
+        } else {
+            controllerManager.releaseLightsSession()
         }
+
+        // Always ensure Foreground Service is running so OriginOS never kills/resets on minimize!
+        runCatching { DsxForegroundService.startBackground(context) }
 
         shizukuBridge.log("Применён профиль: ${profile.name}")
         return applyTriggersNow(includeLightbar = true)
@@ -213,15 +218,16 @@ object DsxRuntime {
         return shizukuBridge.sendDualSenseReport(dev, packetState, s.transportMode)
     }
 
-    fun applyLightbarColor(r: Int, g: Int, b: Int) {
-        controllerManager.setNativeLightbarRgb(r, g, b)
-        if (_settings.value.sendRgbViaShizukuAlso) {
-            val dev = controllerManager.deviceInfo.value.bluetoothDevice ?: return
+    fun applyLightbarColor(r: Int, g: Int, b: Int, silent: Boolean = false) {
+        val dev = controllerManager.deviceInfo.value.bluetoothDevice
+        val useDirect0x31 = dev != null && shizukuBridge.status.value.hidHostBound && _settings.value.sendRgbViaShizukuAlso
+        if (useDirect0x31 && dev != null) {
+            controllerManager.releaseLightsSession()
             val s = _settings.value
             val packetState = DualSenseOutputState(
                 leftTrigger = s.leftTrigger,
                 rightTrigger = s.rightTrigger,
-                enableTriggers = false,
+                enableTriggers = true,
                 lightbarRed = r,
                 lightbarGreen = g,
                 lightbarBlue = b,
@@ -229,8 +235,38 @@ object DsxRuntime {
                 playerLeds = s.playerLeds,
                 enablePlayerLeds = true
             )
-            shizukuBridge.sendDualSenseReport(dev, packetState, s.transportMode)
+            shizukuBridge.sendDualSenseReport(dev, packetState, s.transportMode, silent = silent)
+        } else {
+            controllerManager.setNativeLightbarRgb(r, g, b)
         }
+    }
+
+    /**
+     * Silent background keep-alive pulse: re-asserts active triggers, RGB & Player LEDs via 0x31
+     * so minimizing DSX or switching into a fullscreen game NEVER resets DualSense state!
+     */
+    fun sendBackgroundKeepAliveFrame() {
+        val dev = controllerManager.deviceInfo.value.bluetoothDevice ?: return
+        if (!shizukuBridge.status.value.hidHostBound) {
+            shizukuBridge.bindBluetoothHidHostProxy()
+            return
+        }
+        val s = _settings.value
+        val packetState = DualSenseOutputState(
+            leftTrigger = s.leftTrigger,
+            rightTrigger = s.rightTrigger,
+            enableTriggers = true,
+            enableRumble = false,
+            lightbarRed = s.lightbarRed,
+            lightbarGreen = s.lightbarGreen,
+            lightbarBlue = s.lightbarBlue,
+            enableLightbar = (s.lightbarAnimation == LightbarAnimationMode.STATIC),
+            playerLeds = s.playerLeds,
+            enablePlayerLeds = true,
+            enableMuteLed = true,
+            muteLed = s.muteLedMode.byteValue
+        )
+        shizukuBridge.sendDualSenseReport(dev, packetState, s.transportMode, silent = true)
     }
 
     fun applyAudioControlsNow(): Result<String> {

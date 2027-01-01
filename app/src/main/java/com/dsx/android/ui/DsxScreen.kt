@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -373,12 +374,60 @@ private fun ProfilesTab(
         else profiles.filter { it.category == selectedCategory }
     }
 
+    val powerManager = remember(context) { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
+    var batteryIgnored by remember { mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName)) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // OriginOS / Android Background Protection Banner (shows if battery optimization can freeze DSX!)
+        if (!batteryIgnored) {
+            Ps5GlassCard(focused = true, paddingDp = 12) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Защита фона OriginOS / Android",
+                            color = Ps5Amber,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            "Разреши «Без ограничений», чтобы при сворачивании DSX не отключался",
+                            color = Ps5TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Ps5SecondaryPillButton(
+                        text = "Разрешить",
+                        selected = true,
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            }.onFailure {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                            batteryIgnored = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                        }
+                    )
+                }
+            }
+        }
+
         // Hero PlayStation 5 DualSense Live Hardware Tester Card
         Ps5GlassCard(focused = deviceInfo.isConnected, paddingDp = 12) {
             DualSenseVisualizer(
@@ -871,6 +920,13 @@ private fun TriggersTab(
 
         // Apply CTA & Transport
         Ps5GlassCard {
+            Ps5SwitchRow(
+                title = "🛡️ Удерживать курки и RGB в фоне",
+                subtitle = "Переотправляет пакет 0x31 каждые 750 мс при сворачивании DSX",
+                checked = settings.backgroundKeepAliveEnabled,
+                onCheckedChange = { v -> DsxRuntime.updateSettings { it.copy(backgroundKeepAliveEnabled = v) } }
+            )
+            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Ps5PrimaryPillButton(
                     text = "Применить курки",

@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
     ) {
         DsxRuntime.controllerManager.scanControllers()
         DsxRuntime.shizukuBridge.bindBluetoothHidHostProxy()
+        runCatching { DsxForegroundService.startBackground(this) }
     }
 
     private val mediaProjectionLauncher = registerForActivityResult(
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         DsxRuntime.init(applicationContext)
         requestRequiredPermissions()
+        runCatching { DsxForegroundService.startBackground(this) }
 
         setContent {
             DsxTheme {
@@ -68,6 +70,13 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         DsxRuntime.controllerManager.scanControllers()
         DsxRuntime.shizukuBridge.refreshShizukuState()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Release any native LightsSession before minimizing so Android doesn't send a reset packet!
+        DsxRuntime.controllerManager.releaseLightsSession()
+        runCatching { DsxForegroundService.startBackground(this) }
     }
 
     private fun isGamepadSource(source: Int): Boolean {
