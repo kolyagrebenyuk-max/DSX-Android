@@ -433,7 +433,7 @@ private fun ProfilesTab(
                         )
                     }
                     Ps5SecondaryPillButton(
-                        text = "Автозапуск / OriginOS",
+                        text = "OriginOS фон",
                         modifier = Modifier.weight(1f),
                         onClick = {
                             runCatching {
@@ -525,7 +525,7 @@ private fun ProfilesTab(
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = "Окно: ${gameState.foregroundPackage} • Кнопка: ${gameState.lastKeySeen} • Guard: #${gameState.keepAliveCount}",
+                    text = "D-Pad трекер: ${gameState.dpadTrackerStatus} • Кнопка: ${gameState.lastKeySeen}",
                     color = Ps5TextSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -572,6 +572,13 @@ private fun ProfilesTab(
                 Spacer(Modifier.height(8.dp))
 
                 Ps5SwitchRow(
+                    title = "👁️ Авто-D-Pad в Tomb Raider (BT + HUD Vision)",
+                    subtitle = "Автоматически видит смену оружия по крестовине ↑↓←→ прямо внутри игры без лагов!",
+                    checked = gameState.hudVisionEnabled,
+                    onCheckedChange = { GameProfileEngine.setHudVisionEnabled(it) }
+                )
+                Spacer(Modifier.height(6.dp))
+                Ps5SwitchRow(
                     title = "🛡️ Анти-сброс курков (Keep-Alive 900 мс)",
                     subtitle = "Удерживает курки и RGB поверх сигналов игры (не дёргает курок при нажатом R2)",
                     checked = gameState.antiOverwriteGuard,
@@ -580,7 +587,7 @@ private fun ProfilesTab(
                 Spacer(Modifier.height(6.dp))
                 Ps5SwitchRow(
                     title = "Кнопка Create (Share) переключает оружие",
-                    subtitle = "Android скрывает крестовину D-Pad в фоне — жми Create или мини-HUD для смены оружия! Двойной L1 = Факел 🔥",
+                    subtitle = "Отключено по умолчанию, чтобы Create спокойно открывал Карту в Tomb Raider",
                     checked = gameState.createCyclesWeapon,
                     onCheckedChange = { GameProfileEngine.setCreateCyclesWeapon(it) }
                 )

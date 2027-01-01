@@ -287,7 +287,7 @@ object GameOverlayManager {
         }
 
         val statusLine = TextView(context).apply {
-            text = "FGS:$fgsOk · BT:$btMark · ACC:$accOk · Key:${st.lastKeySeen}"
+            text = "FGS:$fgsOk · BT:$btMark · ACC:$accOk · ${st.dpadTrackerStatus}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             setTextColor(Color.argb(210, 190, 215, 245))
             setPadding(0, dp(5), 0, 0)
