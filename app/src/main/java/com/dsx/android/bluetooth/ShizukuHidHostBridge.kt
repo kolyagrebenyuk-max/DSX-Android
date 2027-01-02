@@ -6,8 +6,12 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.AttributionSource
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.IInterface
@@ -49,7 +53,10 @@ class ShizukuHidHostBridge(private val context: Context) {
 
     companion object {
         private const val PROFILE_HID_HOST = 4 // BluetoothProfile.HID_HOST (@hide)
+        private const val HID_REPORT_TYPE_INPUT: Byte = 1
         private const val HID_REPORT_TYPE_OUTPUT: Byte = 2
+        const val ACTION_HID_REPORT = "android.bluetooth.input.profile.action.REPORT"
+        const val EXTRA_HID_REPORT = "android.bluetooth.BluetoothHidHost.extra.REPORT"
         private const val SHELL_UID = 2000
         private const val SHELL_PACKAGE = "com.android.shell"
         private const val MAX_LOGS = 120
@@ -79,6 +86,46 @@ class ShizukuHidHostBridge(private val context: Context) {
     @Volatile
     private var lastAutoRebindMs = 0L
 
+    @Volatile
+    private var reportReceiverRegistered = false
+
+    @Volatile
+    private var onIncomingInputReportListener: ((ByteArray) -> Unit)? = null
+
+    private val hidReportReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_HID_REPORT) return
+            val bytes = intent.getByteArrayExtra(EXTRA_HID_REPORT) ?: return
+            if (bytes.isNotEmpty()) {
+                onIncomingInputReportListener?.invoke(bytes)
+            }
+        }
+    }
+
+    fun setIncomingInputReportListener(listener: ((ByteArray) -> Unit)?) {
+        onIncomingInputReportListener = listener
+    }
+
+    private fun registerHidReportReceiver() {
+        if (reportReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter(ACTION_HID_REPORT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(hidReportReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(hidReportReceiver, filter)
+            }
+            reportReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterHidReportReceiver() {
+        if (!reportReceiverRegistered) return
+        runCatching { context.unregisterReceiver(hidReportReceiver) }
+        reportReceiverRegistered = false
+    }
+
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
@@ -107,6 +154,7 @@ class ShizukuHidHostBridge(private val context: Context) {
         }
 
     fun start() {
+        registerHidReportReceiver()
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
@@ -115,6 +163,7 @@ class ShizukuHidHostBridge(private val context: Context) {
     }
 
     fun stop() {
+        unregisterHidReportReceiver()
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
@@ -423,6 +472,43 @@ class ShizukuHidHostBridge(private val context: Context) {
         log("Авто-переподключение BluetoothHidHost ($reason)...")
         bindBluetoothHidHostProxy()
     }
+
+    /**
+     * Lightweight silent BT HID GET_REPORT(INPUT, 0x31/0x01) request used by Engine #1
+     * to read real hardware D-Pad & analog L2/R2 in the background via ACTION_REPORT broadcast.
+     */
+    fun requestInputReportSilent(device: BluetoothDevice, reportId: Byte = 0x31, bufferSize: Int = 78): Boolean =
+        synchronized(hidSendLock) {
+            val service = shizukuHidHostService ?: return false
+            return runCatching {
+                val method = service.javaClass.methods.firstOrNull { it.name == "getReport" } ?: return false
+                val paramTypes = method.parameterTypes
+                var receiverObj: Any? = null
+                val args = arrayOfNulls<Any>(paramTypes.size)
+                var byteIdx = 0
+                for (i in paramTypes.indices) {
+                    val type = paramTypes[i]
+                    args[i] = when {
+                        type == BluetoothDevice::class.java -> device
+                        type == Byte::class.javaPrimitiveType || type == Byte::class.java -> {
+                            val v = if (byteIdx == 0) HID_REPORT_TYPE_INPUT else reportId
+                            byteIdx++
+                            v
+                        }
+                        type == Int::class.javaPrimitiveType || type == Int::class.java -> bufferSize
+                        type == AttributionSource::class.java -> buildShellAttributionSource()
+                        type.name.endsWith("SynchronousResultReceiver") -> {
+                            receiverObj = createSynchronousResultReceiver(type)
+                            receiverObj
+                        }
+                        else -> return false
+                    }
+                }
+                val res = method.invoke(service, *args)
+                val text = if (receiverObj != null) awaitSynchronousResult(receiverObj) else (res?.toString() ?: "void")
+                !text.contains("false", ignoreCase = true)
+            }.getOrDefault(false)
+        }
 
     fun probeBluetoothInputReport(device: BluetoothDevice, reportId: Byte = 0x31): Result<String> =
         synchronized(hidSendLock) {
