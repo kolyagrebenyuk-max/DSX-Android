@@ -57,8 +57,8 @@ data class DsxSettings(
     val btSpeakerWithHaptics: Boolean = true,
     val btSpeakerUseHeadsetJack: Boolean = false,
     val btSpeakerSoftwareGain: Float = 1.2f,
-    /** Keeps triggers & RGB alive in background even when minimized or in fullscreen games */
-    val backgroundKeepAliveEnabled: Boolean = true,
+    /** Optional background keep-alive (disabled by default so adaptive triggers never re-arm mid-pull) */
+    val backgroundKeepAliveEnabled: Boolean = false,
     val backgroundServiceRunning: Boolean = false,
     val fgsStatusText: String = "Ожидание..."
 )

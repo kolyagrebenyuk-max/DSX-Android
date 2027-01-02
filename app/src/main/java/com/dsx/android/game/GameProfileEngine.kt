@@ -57,13 +57,10 @@ data class GameEngineState(
     val overlayVisible: Boolean = false,
     val autoDetectGame: Boolean = true,
     val dynamicRecoilEnabled: Boolean = true,
-    /** Periodically re-applies triggers & LEDs every 900ms so in-game rumble/signals cannot reset them! */
+    /** Periodically re-applies triggers & LEDs every 650ms so in-game rumble/signals cannot reset them! */
     val antiOverwriteGuard: Boolean = true,
-    /** Live MediaProjection HUD Vision running (zero gamepad interference!) */
-    val hudVisionActive: Boolean = false,
-    /** Optional fallback: Create (Share) button cycles weapons (disabled by default since Create opens the Map in Tomb Raider) */
-    val createCyclesWeapon: Boolean = false,
-    val dpadTrackerStatus: String = "Выкл (нажми HUD Vision)",
+    /** Allows pressing Create (Share) button to cycle weapons if the game consumes D-Pad as analog HAT */
+    val createCyclesWeapon: Boolean = true,
     val activeGame: DynamicGameProfile? = null,
     val activeWeapon: GameWeaponPreset? = null,
     val torchFlameEnabled: Boolean = false,
@@ -209,25 +206,6 @@ object GameProfileEngine {
         _state.value = _state.value.copy(createCyclesWeapon = enabled)
     }
 
-    fun setHudVisionActive(active: Boolean, statusText: String = if (active) "HUD Vision ✓" else "Выкл") {
-        _state.value = _state.value.copy(
-            hudVisionActive = active,
-            dpadTrackerStatus = statusText
-        )
-    }
-
-    /**
-     * Called by DsxForegroundService (MediaProjection VirtualDisplay) when Tomb Raider's
-     * D-Pad Weapon Cross or 4-slot weapon bar reveals a different active weapon on screen!
-     */
-    fun onHudDetectedWeapon(weaponId: String) {
-        val game = _state.value.activeGame ?: return
-        if (_state.value.activeWeapon?.id == weaponId) return
-        val weapon = game.weapons.firstOrNull { it.id == weaponId } ?: return
-        DsxRuntime.shizukuBridge.log("HUD Vision: оружие → ${weapon.name} (${weapon.dpadHint})")
-        selectWeapon(weapon, withEquipTick = true)
-    }
-
     fun onForegroundAppChanged(packageName: String) {
         if (packageName.isBlank() || packageName == _state.value.foregroundPackage) return
         _state.value = _state.value.copy(foregroundPackage = packageName)
@@ -272,7 +250,6 @@ object GameProfileEngine {
     fun deactivateGame() {
         keepAliveJob?.cancel()
         keepAliveJob = null
-        appContext?.let { DsxForegroundService.stopHudVision(it) }
         stopTorchFlame()
         rifleAutoJob?.cancel()
         recoilJob?.cancel()
@@ -282,8 +259,6 @@ object GameProfileEngine {
         _state.value = _state.value.copy(
             activeGame = null,
             activeWeapon = null,
-            hudVisionActive = false,
-            dpadTrackerStatus = "Выкл",
             torchFlameEnabled = false,
             survivalInstinctActive = false,
             keepAliveCount = 0,

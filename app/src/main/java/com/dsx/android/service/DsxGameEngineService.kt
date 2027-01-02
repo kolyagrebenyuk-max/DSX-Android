@@ -12,10 +12,10 @@ import com.dsx.android.data.DsxRuntime
 import com.dsx.android.game.GameProfileEngine
 
 /**
- * Lightweight Android AccessibilityService (proven v1.9.3 configuration — NO screenshot flag!):
+ * Lightweight Android AccessibilityService that observes:
  *  1) Foreground app package changes (auto-activates Tomb Raider 2013 profile!)
- *  2) Live DualSense button events (L1 Survival Instinct, Triangle Ice Axe,
- *     Circle Dodge, R2 dynamic weapon recoil, optional Create weapon cycle)
+ *  2) Live DualSense button events (D-Pad where delivered, Create weapon cycle, L1 Survival Instinct,
+ *     Triangle Ice Axe, Circle Dodge, R2 dynamic weapon recoil!)
  *
  * ALWAYS returns false from onKeyEvent() so the game receives 100% of inputs untouched!
  */
@@ -26,10 +26,10 @@ class DsxGameEngineService : AccessibilityService() {
         var isConnected: Boolean = false
             private set
 
-        @Volatile
-        var currentVisiblePackage: String = ""
-            private set
-
+        /**
+         * Reads Android's actual Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES so the UI status
+         * accurately reflects whether OriginOS disabled or kept DSX Game Engine enabled.
+         */
         fun isEnabledInSettings(context: Context): Boolean {
             val expected = ComponentName(context, DsxGameEngineService::class.java).flattenToString()
             val expectedShort = ComponentName(context, DsxGameEngineService::class.java).flattenToShortString()
@@ -60,6 +60,7 @@ class DsxGameEngineService : AccessibilityService() {
         DsxRuntime.init(applicationContext)
         GameProfileEngine.attachContext(applicationContext)
 
+        // Programmatically guarantee FLAG_REQUEST_FILTER_KEY_EVENTS is active on Android 14/15/16 + OriginOS!
         runCatching {
             val info = serviceInfo
             if (info != null) {
@@ -76,6 +77,8 @@ class DsxGameEngineService : AccessibilityService() {
         }
 
         GameProfileEngine.setAccessibilityEnabled(true)
+
+        // AccessibilityService is exempt from Android 14+ background FGS launch restrictions!
         DsxForegroundService.ensureRunning(applicationContext)
     }
 
@@ -85,11 +88,8 @@ class DsxGameEngineService : AccessibilityService() {
             val pkg = event.packageName?.toString()
                 ?: rootInActiveWindow?.packageName?.toString()
                 ?: return
-            if (!pkg.startsWith("com.android.systemui")) {
-                currentVisiblePackage = pkg
-                if (pkg != packageName) {
-                    GameProfileEngine.onForegroundAppChanged(pkg)
-                }
+            if (pkg != packageName && !pkg.startsWith("com.android.systemui")) {
+                GameProfileEngine.onForegroundAppChanged(pkg)
             }
         }
     }

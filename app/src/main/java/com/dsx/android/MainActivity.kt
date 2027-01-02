@@ -42,17 +42,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val hudVisionProjectionLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            DsxForegroundService.startHudVision(this, result.resultCode, data)
-        } else {
-            DsxRuntime.shizukuBridge.log("Пользователь отменил захват экрана для HUD Vision")
-        }
-    }
-
     private val audioFilePickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -71,7 +60,6 @@ class MainActivity : ComponentActivity() {
                 DsxMainScreen(
                     onRequestPermissions = { requestRequiredPermissions() },
                     onRequestAudioHaptics = { launchAudioHapticsConsent() },
-                    onRequestHudVision = { launchHudVisionConsent() },
                     onPickAudioFile = { audioFilePickerLauncher.launch(arrayOf("audio/*")) }
                 )
             }
@@ -272,10 +260,5 @@ class MainActivity : ComponentActivity() {
     private fun launchAudioHapticsConsent() {
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
-    }
-
-    private fun launchHudVisionConsent() {
-        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        hudVisionProjectionLauncher.launch(mpm.createScreenCaptureIntent())
     }
 }

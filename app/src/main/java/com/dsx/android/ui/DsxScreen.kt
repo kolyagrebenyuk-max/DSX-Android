@@ -133,7 +133,6 @@ import kotlin.math.roundToInt
 fun DsxMainScreen(
     onRequestPermissions: () -> Unit,
     onRequestAudioHaptics: () -> Unit,
-    onRequestHudVision: () -> Unit = {},
     onPickAudioFile: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -223,7 +222,6 @@ fun DsxMainScreen(
                             profiles = profiles,
                             activeProfileId = activeProfileId,
                             gamepadInput = gamepadInput,
-                            onRequestHudVision = onRequestHudVision,
                             onOpenSaveDialog = { showSaveDialog = true }
                         )
                         1 -> TriggersTab(
@@ -368,7 +366,6 @@ private fun ProfilesTab(
     profiles: List<DsxProfile>,
     activeProfileId: String?,
     gamepadInput: GamepadInputState,
-    onRequestHudVision: () -> Unit,
     onOpenSaveDialog: () -> Unit
 ) {
     var showGamesSection by remember { mutableStateOf(true) }
@@ -528,7 +525,7 @@ private fun ProfilesTab(
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = "D-Pad трекер: ${gameState.dpadTrackerStatus} • Кнопка: ${gameState.lastKeySeen}",
+                    text = "Окно: ${gameState.foregroundPackage} • Кнопка: ${gameState.lastKeySeen} • Guard: #${gameState.keepAliveCount}",
                     color = Ps5TextSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -574,25 +571,6 @@ private fun ProfilesTab(
                 Text("Эффекты погружения Tomb Raider", color = Ps5TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
 
-                Ps5PrimaryPillButton(
-                    text = if (gameState.hudVisionActive) "Выключить авто-D-Pad (HUD Vision)" else "👁️ Авто-D-Pad в Tomb Raider (HUD Vision)",
-                    isDanger = gameState.hudVisionActive,
-                    onClick = {
-                        if (gameState.hudVisionActive) {
-                            DsxForegroundService.stopHudVision(context)
-                        } else {
-                            if (!trActive) GameProfileEngine.activateGame(tr)
-                            onRequestHudVision()
-                        }
-                    }
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Безопасно для геймпада: работает через MediaProjection (4 FPS), автоматически ловит ↑↓←→ прямо в Tomb Raider — даже без Спец. возможностей!",
-                    color = Ps5TextSecondary,
-                    fontSize = 10.sp
-                )
-                Spacer(Modifier.height(8.dp))
                 Ps5SwitchRow(
                     title = "🛡️ Анти-сброс курков (Keep-Alive 900 мс)",
                     subtitle = "Удерживает курки и RGB поверх сигналов игры (не дёргает курок при нажатом R2)",
@@ -602,7 +580,7 @@ private fun ProfilesTab(
                 Spacer(Modifier.height(6.dp))
                 Ps5SwitchRow(
                     title = "Кнопка Create (Share) переключает оружие",
-                    subtitle = "Отключено по умолчанию, чтобы Create спокойно открывал Карту в Tomb Raider",
+                    subtitle = "Android скрывает крестовину D-Pad в фоне — жми Create или мини-HUD для смены оружия! Двойной L1 = Факел 🔥",
                     checked = gameState.createCyclesWeapon,
                     onCheckedChange = { GameProfileEngine.setCreateCyclesWeapon(it) }
                 )
