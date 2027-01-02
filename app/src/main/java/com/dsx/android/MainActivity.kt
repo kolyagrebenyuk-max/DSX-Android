@@ -14,7 +14,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import com.dsx.android.controller.BluetoothAudioHub
 import com.dsx.android.data.DsxRuntime
-import com.dsx.android.data.OnboardingPrefs
 import com.dsx.android.game.GameProfileEngine
 import com.dsx.android.service.DsxForegroundService
 import com.dsx.android.service.DsxGameEngineService
@@ -65,9 +64,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DsxRuntime.init(applicationContext)
-        if (OnboardingPrefs.isCompleted(this)) {
-            requestRequiredPermissions()
-        }
+        requestRequiredPermissions()
 
         setContent {
             DsxTheme {

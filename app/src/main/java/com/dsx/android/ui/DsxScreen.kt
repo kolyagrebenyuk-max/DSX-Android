@@ -96,7 +96,6 @@ import com.dsx.android.data.DsxProfile
 import com.dsx.android.data.DsxRuntime
 import com.dsx.android.data.DsxSettings
 import com.dsx.android.data.LightbarAnimationMode
-import com.dsx.android.data.OnboardingPrefs
 import com.dsx.android.data.ProfileCategory
 import com.dsx.android.game.GameProfileEngine
 import com.dsx.android.game.GameProfilesCatalog
@@ -148,21 +147,6 @@ fun DsxMainScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showSaveDialog by remember { mutableStateOf(false) }
-    var onboardingDone by remember { mutableStateOf(OnboardingPrefs.isCompleted(context)) }
-    var launchReplayDemo by remember { mutableStateOf(false) }
-
-    if (!onboardingDone || launchReplayDemo) {
-        FirstRunExperienceRoot(
-            startDirectlyInDemo = launchReplayDemo,
-            onRequestRuntimePermissions = onRequestPermissions,
-            onFinishAll = {
-                OnboardingPrefs.setCompleted(context, true)
-                onboardingDone = true
-                launchReplayDemo = false
-            }
-        )
-        return
-    }
 
     val navItems = remember {
         listOf(
@@ -268,13 +252,7 @@ fun DsxMainScreen(
                             deviceInfo = deviceInfo,
                             shizukuStatus = shizukuStatus,
                             settings = settings,
-                            gamepadInput = gamepadInput,
-                            onLaunchAstroDemo = { launchReplayDemo = true },
-                            onRestartSetupWizard = {
-                                OnboardingPrefs.setCompleted(context, false)
-                                onboardingDone = false
-                                launchReplayDemo = false
-                            }
+                            gamepadInput = gamepadInput
                         )
                     }
                 }
@@ -1688,9 +1666,7 @@ private fun DiagnosticsTab(
     deviceInfo: DualSenseDeviceInfo,
     shizukuStatus: ShizukuBridgeStatus,
     settings: DsxSettings,
-    gamepadInput: GamepadInputState,
-    onLaunchAstroDemo: () -> Unit = {},
-    onRestartSetupWizard: () -> Unit = {}
+    gamepadInput: GamepadInputState
 ) {
     val gameState by GameProfileEngine.state.collectAsState()
     val powerManager = remember(context) { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
@@ -1702,29 +1678,6 @@ private fun DiagnosticsTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Replay Astro's Playroom Controller Demo or First-Run Setup Wizard anytime!
-        Ps5GlassCard(focused = true, paddingDp = 12) {
-            Text("Интерактивное демо DualSense", color = Ps5TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Повтори полную презентацию DualSense в стиле Astro's Playroom (кнопки, курки, гироскоп-боты, ветряк-микрофон, HD-поверхности и запуск Astro!)",
-                color = Ps5TextSecondary,
-                fontSize = 11.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Ps5PrimaryPillButton(
-                    text = "🎮 Astro Demo",
-                    modifier = Modifier.weight(1f),
-                    onClick = onLaunchAstroDemo
-                )
-                Ps5SecondaryPillButton(
-                    text = "Мастер настройки",
-                    modifier = Modifier.weight(1f),
-                    onClick = onRestartSetupWizard
-                )
-            }
-        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             Ps5GlassCard(modifier = Modifier.weight(1f), paddingDp = 12) {
                 Text("Батарея", color = Ps5TextSecondary, fontSize = 11.sp)

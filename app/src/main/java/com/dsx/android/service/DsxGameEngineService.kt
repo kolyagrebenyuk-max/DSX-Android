@@ -12,12 +12,9 @@ import com.dsx.android.data.DsxRuntime
 import com.dsx.android.game.GameProfileEngine
 
 /**
- * Ultra-minimal Android AccessibilityService (NO screenshot flag, NO interactive window flags
- * so Android InputDispatcher NEVER blocks or drops gamepad inputs inside games!).
- *
- * Observes:
- *  1) Foreground app package changes (auto-activates Tomb Raider 2013 profile)
- *  2) Live DualSense digital button events (L1 Survival Instinct, Triangle Ice Axe,
+ * Lightweight Android AccessibilityService (proven v1.9.3 configuration — NO screenshot flag!):
+ *  1) Foreground app package changes (auto-activates Tomb Raider 2013 profile!)
+ *  2) Live DualSense button events (L1 Survival Instinct, Triangle Ice Axe,
  *     Circle Dodge, R2 dynamic weapon recoil, optional Create weapon cycle)
  *
  * ALWAYS returns false from onKeyEvent() so the game receives 100% of inputs untouched!
@@ -63,24 +60,31 @@ class DsxGameEngineService : AccessibilityService() {
         DsxRuntime.init(applicationContext)
         GameProfileEngine.attachContext(applicationContext)
 
-        // Keep flags strictly minimal (ONLY FLAG_REQUEST_FILTER_KEY_EVENTS) so gamepads are NEVER blocked!
         runCatching {
             val info = serviceInfo
             if (info != null) {
-                info.flags = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+                info.flags = info.flags or
+                    AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 serviceInfo = info
+                DsxRuntime.shizukuBridge.log(
+                    "DSX Game Engine (Accessibility) подключён (flags=0x${info.flags.toString(16)})"
+                )
+            } else {
+                DsxRuntime.shizukuBridge.log("DSX Game Engine (Accessibility) подключён")
             }
         }
 
         GameProfileEngine.setAccessibilityEnabled(true)
-        DsxRuntime.shizukuBridge.log("DSX Game Engine (Accessibility) подключён (безопасный режим)")
         DsxForegroundService.ensureRunning(applicationContext)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val type = event?.eventType ?: return
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val pkg = event.packageName?.toString() ?: return
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            val pkg = event.packageName?.toString()
+                ?: rootInActiveWindow?.packageName?.toString()
+                ?: return
             if (!pkg.startsWith("com.android.systemui")) {
                 currentVisiblePackage = pkg
                 if (pkg != packageName) {
@@ -116,7 +120,7 @@ class DsxGameEngineService : AccessibilityService() {
                 if (isDown && !loggedFirstKey) {
                     loggedFirstKey = true
                     val name = KeyEvent.keyCodeToString(event.keyCode)
-                    DsxRuntime.shizukuBridge.log("Фоновый перехват кнопок геймпада работает: $name")
+                    DsxRuntime.shizukuBridge.log("Фоновый перехват геймпада работает! Первая кнопка: $name")
                 }
                 GameProfileEngine.onGamepadKeyEvent(event.keyCode, isDown)
             }
@@ -125,7 +129,9 @@ class DsxGameEngineService : AccessibilityService() {
         return false
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        DsxRuntime.shizukuBridge.log("DSX Game Engine (Accessibility) прерван системой")
+    }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         isConnected = false

@@ -28,6 +28,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.view.Display
+import android.view.Surface
+import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.dsx.android.MainActivity
@@ -540,63 +543,107 @@ class DsxForegroundService : Service() {
         startHudVisionLoopWithProjection(projection)
     }
 
+    private fun getLiveDisplaySize(): Pair<Int, Int> {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val bounds = wm.maximumWindowMetrics.bounds
+        var w = bounds.width().coerceAtLeast(320)
+        var h = bounds.height().coerceAtLeast(320)
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val rot = dm.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        val isRotatedLandscape = (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)
+        if (isRotatedLandscape && w < h) {
+            val tmp = w; w = h; h = tmp
+        } else if (!isRotatedLandscape && w > h) {
+            // Keep natural landscape devices as-is; phones in ROTATION_0 are portrait
+            val natPortrait = resources.displayMetrics.widthPixels < resources.displayMetrics.heightPixels
+            if (natPortrait) { val tmp = w; w = h; h = tmp }
+        }
+        return w to h
+    }
+
     /**
      * Gamepad-safe MediaProjection HUD Vision (4 FPS, tiny ~480x216 RGBA_8888 VirtualDisplay):
-     * NEVER uses Accessibility screenshot flags so gamepads work 100% natively in every game!
+     * Creates VirtualDisplay IMMEDIATELY so Android 14/15/16 never invalidates the projection token,
+     * tracks REAL live screen rotation via WindowManager + DisplayManager (NOT stale Service resources!),
+     * and resizes seamlessly when Tomb Raider enters landscape!
      */
     private fun startHudVisionLoopWithProjection(projection: MediaProjection) {
         stopHudVisionCapture(releaseProjectionIfUnused = false)
         hudVisionRunning = true
-        GameProfileEngine.setHudVisionActive(true, "HUD Vision ✓ (4 FPS)")
+        GameProfileEngine.setHudVisionActive(true, "HUD Vision ✓ (ожидание игры)")
         DsxRuntime.shizukuBridge.log("Tomb Raider HUD Vision запущен (MediaProjection, безопасно для геймпада)")
 
         hudVisionJob = serviceScope.launch(Dispatchers.Default) {
-            var curW = 0
-            var curH = 0
             val densityDpi = resources.displayMetrics.densityDpi.coerceAtLeast(160)
+            val (initW, initH) = getLiveDisplaySize()
+            var curW = if (initW >= initH) {
+                ((216f * initW / initH).toInt() and 0xFFFE).coerceIn(320, 640)
+            } else {
+                216
+            }
+            var curH = if (initW >= initH) {
+                216
+            } else {
+                ((216f * initH / initW).toInt() and 0xFFFE).coerceIn(320, 640)
+            }
 
+            // CRITICAL FOR ANDROID 14-16: Create VirtualDisplay IMMEDIATELY while token is fresh!
+            try {
+                val initReader = ImageReader.newInstance(curW, curH, PixelFormat.RGBA_8888, 2)
+                hudImageReader = initReader
+                hudVirtualDisplay = projection.createVirtualDisplay(
+                    "DSX_HUD_Vision",
+                    curW,
+                    curH,
+                    densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    initReader.surface,
+                    null,
+                    mainHandler
+                )
+            } catch (e: Exception) {
+                DsxRuntime.shizukuBridge.log("Ошибка createVirtualDisplay: ${e.javaClass.simpleName}: ${e.message}")
+                GameProfileEngine.setHudVisionActive(false, "Ошибка VirtualDisplay")
+                hudVisionRunning = false
+                return@launch
+            }
+
+            var landscapeFrames = 0
             try {
                 while (isActive && hudVisionRunning) {
-                    delay(250)
+                    delay(240)
                     val st = GameProfileEngine.state.value
                     if (st.activeGame?.id != "tomb_raider_2013") continue
 
-                    val dm = resources.displayMetrics
-                    val screenW = dm.widthPixels
-                    val screenH = dm.heightPixels
-                    if (screenW <= screenH || screenH < 120) continue // only scan landscape gameplay
+                    val (screenW, screenH) = getLiveDisplaySize()
+                    if (screenW <= screenH) continue // wait until Tomb Raider is in landscape!
 
                     val targetH = 216
                     val targetW = ((targetH.toFloat() * screenW / screenH).toInt() and 0xFFFE).coerceIn(320, 640)
 
-                    if (hudVirtualDisplay == null || curW != targetW || curH != targetH) {
+                    if (curW != targetW || curH != targetH) {
                         val oldReader = hudImageReader
                         val newReader = ImageReader.newInstance(targetW, targetH, PixelFormat.RGBA_8888, 2)
-                        if (hudVirtualDisplay == null) {
-                            hudVirtualDisplay = projection.createVirtualDisplay(
-                                "DSX_HUD_Vision",
-                                targetW,
-                                targetH,
-                                densityDpi,
-                                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                                newReader.surface,
-                                null,
-                                mainHandler
-                            )
-                        } else {
-                            hudVirtualDisplay?.resize(targetW, targetH, densityDpi)
-                            hudVirtualDisplay?.surface = newReader.surface
-                        }
+                        hudVirtualDisplay?.resize(targetW, targetH, densityDpi)
+                        hudVirtualDisplay?.surface = newReader.surface
                         hudImageReader = newReader
                         runCatching { oldReader?.close() }
                         curW = targetW
                         curH = targetH
+                        DsxRuntime.shizukuBridge.log("HUD Vision переключён в альбомный режим (${curW}x${curH})")
                         delay(120)
                         continue
                     }
 
                     val image = runCatching { hudImageReader?.acquireLatestImage() }.getOrNull() ?: continue
                     try {
+                        landscapeFrames++
+                        if (landscapeFrames == 1) {
+                            DsxRuntime.shizukuBridge.log("HUD Vision получает кадры Tomb Raider (${image.width}x${image.height}) ✓")
+                        }
+                        if (landscapeFrames == 1 || landscapeFrames % 12 == 0) {
+                            GameProfileEngine.setHudVisionActive(true, "HUD Vision ✓ #${landscapeFrames}")
+                        }
                         val plane = image.planes[0]
                         val detected = TombRaiderHudDetector.detectWeaponIdFromRgba(
                             buffer = plane.buffer,
