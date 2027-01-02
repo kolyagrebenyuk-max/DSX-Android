@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
+<title>ASTRO'S PLAYROOM — DualSense 3D Demo</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0c53d8; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #fff; }
+  #canvas-wrap { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  canvas { display: block; width: 100% !important; height: 100% !important; }
+
+  /* PS5 Astro HUD */
+  .hud-top {
+    position: fixed; top: 0; left: 0; right: 0; padding: 14px 16px 8px;
+    display: flex; flex-direction: column; gap: 10px; pointer-events: none; z-index: 10;
+  }
+  .top-row { display: flex; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 8px; }
+  .ps-syms { font-size: 13px; letter-spacing: 3px; opacity: 0.95; font-weight: 700; text-shadow: 0 2px 10px rgba(0,0,0,0.28); }
+  .brand-title { font-size: 13px; letter-spacing: 2.5px; font-weight: 600; text-transform: uppercase; text-shadow: 0 2px 10px rgba(0,0,0,0.25); }
+  .skip-btn {
+    pointer-events: auto; background: rgba(255,255,255,0.18); backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.38); color: #fff; font-size: 12px; font-weight: 600;
+    padding: 6px 14px; border-radius: 999px; cursor: pointer;
+  }
+  .skip-btn:active { background: rgba(255,255,255,0.35); transform: scale(0.96); }
+
+  .progress-dots { display: flex; gap: 6px; width: 100%; }
+  .dot {
+    pointer-events: auto; flex: 1; height: 5px; border-radius: 999px;
+    background: rgba(255,255,255,0.28); transition: all 0.35s ease; cursor: pointer;
+  }
+  .dot.done { background: #7cf7ff; box-shadow: 0 0 8px rgba(124,247,255,0.8); }
+  .dot.active { background: #ffffff; box-shadow: 0 0 12px rgba(255,255,255,0.95); transform: scaleY(1.3); }
+
+  .stage-banner {
+    text-align: center; margin-top: 2px;
+    text-shadow: 0 2px 14px rgba(0, 28, 92, 0.45);
+  }
+  .stage-kicker {
+    display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 2px;
+    text-transform: uppercase; color: #b9f3ff; background: rgba(0,25,80,0.28);
+    padding: 3px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.24);
+    margin-bottom: 5px;
+  }
+  .stage-title { font-size: 20px; font-weight: 700; letter-spacing: 0.3px; }
+  .stage-desc { font-size: 12.5px; color: rgba(255,255,255,0.90); margin-top: 3px; line-height: 1.35; padding: 0 10px; }
+
+  .hud-bottom {
+    position: fixed; bottom: 0; left: 0; right: 0; padding: 10px 16px 18px;
+    display: flex; flex-direction: column; gap: 10px; z-index: 10; pointer-events: none;
+  }
+  .glass-bar {
+    pointer-events: auto;
+    background: rgba(8, 22, 62, 0.48); backdrop-filter: blur(14px);
+    border: 1px solid rgba(255,255,255,0.28); border-radius: 22px;
+    padding: 12px 14px; box-shadow: 0 12px 32px rgba(0, 18, 66, 0.35);
+  }
+  .meter-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+  .meter-val { color: #8af7ff; font-family: ui-monospace, monospace; }
+  .meter-track { width: 100%; height: 7px; border-radius: 999px; background: rgba(255,255,255,0.18); overflow: hidden; }
+  .meter-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #56ccf2, #ffffff); transition: width 0.08s linear; box-shadow: 0 0 10px rgba(124,247,255,0.9); }
+
+  .btn-row { display: flex; gap: 8px; margin-top: 10px; }
+  .ps-btn {
+    flex: 1; padding: 11px 12px; border-radius: 999px; font-size: 13px; font-weight: 700;
+    border: none; cursor: pointer; transition: transform 0.12s ease, opacity 0.2s ease;
+  }
+  .ps-btn:active { transform: scale(0.96); }
+  .ps-btn.primary { background: #ffffff; color: #08183a; box-shadow: 0 6px 20px rgba(255,255,255,0.35); }
+  .ps-btn.secondary { background: rgba(255,255,255,0.16); color: #ffffff; border: 1px solid rgba(255,255,255,0.34); }
+  .ps-btn.secondary.on { background: #4fc3f7; color: #051636; border-color: #ffffff; }
+
+  .white-flash {
+    position: fixed; inset: 0; background: #ffffff; opacity: 0; pointer-events: none;
+    z-index: 99; transition: opacity 0.45s ease;
+  }
+  .white-flash.show { opacity: 1; }
+  .badge-pop {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(0.6);
+    padding: 10px 22px; border-radius: 999px; background: rgba(255,255,255,0.95);
+    color: #072056; font-size: 16px; font-weight: 800; letter-spacing: 0.8px;
+    box-shadow: 0 12px 35px rgba(0,30,110,0.45); opacity: 0; pointer-events: none;
+    z-index: 25; transition: all 0.28s cubic-bezier(0.22, 1.4, 0.36, 1);
+  }
+  .badge-pop.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+</style>
+</head>
+<body>
+<div id="canvas-wrap"></div>
+
+<div class="hud-top">
+  <div class="top-row">
+    <div class="brand">
+      <span class="ps-syms">△ ○ × □</span>
+      <span class="brand-title">ASTRO'S PLAYROOM</span>
+    </div>
+    <button class="skip-btn" id="btn-skip">Пропустить</button>
+  </div>
+  <div class="progress-dots" id="progress-dots"></div>
+  <div class="stage-banner">
+    <div class="stage-kicker" id="stage-kicker">ЭТАП 1 / 6</div>
+    <div class="stage-title" id="stage-title">Тачпад DualSense</div>
+    <div class="stage-desc" id="stage-desc">Нажми на тачпад геймпада или проведи пальцем по нему на экране</div>
+  </div>
+</div>
+
+<div class="badge-pop" id="badge-pop">ОТЛИЧНО! ✓</div>
+
+<div class="hud-bottom">
+  <div class="glass-bar">
+    <div class="meter-row">
+      <span id="meter-label">Прогресс этапа</span>
+      <span class="meter-val" id="meter-val">0%</span>
+    </div>
+    <div class="meter-track"><div class="meter-fill" id="meter-fill"></div></div>
+    <div class="btn-row">
+      <button class="ps-btn secondary" id="btn-action">Тест эффекта</button>
+      <button class="ps-btn primary" id="btn-next">Далее →</button>
+    </div>
+  </div>
+</div>
+
+<div class="white-flash" id="white-flash"></div>
+
+<script src="three.min.js"></script>
+<script>
+(function() {
+  const native = window.DsxAstroBridge || null;
+  function callNative(fn, ...args) {
+    try { if (native && typeof native[fn] === 'function') native[fn](...args); } catch(e) {}
+  }
+
+  // =========================================================================
+  // 1. STAGE DEFINITIONS (1-TO-1 ASTRO'S PLAYROOM CONTROLLER DEMO)
+  // =========================================================================
+  const STAGES = [
+    {
+      kicker: 'ЭТАП 1 / 6 • TOUCHPAD',
+      title: 'Сенсорная панель (Touchpad)',
+      desc: 'Кликни тачпад на DualSense или проведи по нему пальцем на экране — почувствуй Taptic-клик!',
+      meterLabel: 'Касания тачпада',
+      actionLabel: 'Кликнуть тачпад',
+      camPos: [0, 2.5, 4.1],
+      camLook: [0, 0.35, 0],
+      ctrlRot: [-0.32, 0, 0],
+      rgb: [0, 150, 255]
+    },
+    {
+      kicker: 'ЭТАП 2 / 6 • BUTTONS & STICKS',
+      title: 'Кнопки, Крестовина и Стики',
+      desc: 'Нажимай △ ○ × □, D-Pad, L1/R1 и двигай стики — каждая кнопка оживает в 3D со звуком из динамика!',
+      meterLabel: 'Проверено кнопок',
+      actionLabel: 'Тест кнопки',
+      camPos: [0, 0.85, 5.1],
+      camLook: [0, -0.05, 0],
+      ctrlRot: [-0.14, 0, 0],
+      rgb: [50, 165, 255]
+    },
+    {
+      kicker: 'ЭТАП 3 / 6 • ADAPTIVE TRIGGERS',
+      title: 'Адаптивные триггеры L2 и R2',
+      desc: 'Камера перелетела назад! Потяни L2 (тугая пружина) и R2 (2-ступенчатый срыв) до щелчка!',
+      meterLabel: 'L2 Пружина • R2 Щелчок',
+      actionLabel: 'Щёлкнуть R2',
+      camPos: [0, 2.45, -4.35],
+      camLook: [0, 0.35, -0.55],
+      ctrlRot: [0.18, 0, 0],
+      rgb: [255, 130, 0]
+    },
+    {
+      kicker: 'ЭТАП 4 / 6 • MICROPHONE',
+      title: 'Подуй в микрофон (Ветряк Astro)',
+      desc: 'Подуй на микрофон (или зажми кнопку ветра) — раскрути 3D-турбину потоком воздуха и HD-вибрацией!',
+      meterLabel: 'Обороты турбины',
+      actionLabel: 'Подуть 💨',
+      camPos: [0, 1.55, 5.35],
+      camLook: [0, 0.65, 0],
+      ctrlRot: [-0.12, 0, 0],
+      rgb: [0, 225, 255]
+    },
+    {
+      kicker: 'ЭТАП 5 / 6 • MOTION & ASTRO BOTS',
+      title: 'Гироскоп и 12 ботов внутри DualSense',
+      desc: 'Корпус стал стеклянным! Наклоняй и потряси геймпад — боты перекатываются и стучат в L/R ручках!',
+      meterLabel: 'Встряска ботов',
+      actionLabel: 'Потрясти!',
+      camPos: [0, 1.1, 4.95],
+      camLook: [0, 0.05, 0],
+      ctrlRot: [-0.18, 0, 0],
+      rgb: [79, 195, 247]
+    },
+    {
+      kicker: 'ЭТАП 6 / 6 • GRAND FINALE',
+      title: 'Выпусти Astro из геймпада!',
+      desc: 'Нажми ×, кликни тачпад или свайпни вверх — запусти 3D Astro Bot в полёт и войди в DSX!',
+      meterLabel: 'Готовность к запуску',
+      actionLabel: '🚀 ЗАПУСТИТЬ ASTRO!',
+      camPos: [0, 1.25, 5.0],
+      camLook: [0, 0.55, 0],
+      ctrlRot: [-0.24, 0, 0],
+      rgb: [0, 112, 255]
+    }
+  ];
+
+  // =========================================================================
+  // 2. THREE.JS WEBGL2 PBR SCENE + BRIGHT ASTRO'S PLAYROOM STUDIO
+  // =========================================================================
+  const wrap = document.getElementById('canvas-wrap');
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  wrap.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+
+  // Signature Astro's Playroom vibrant luminous PlayStation Blue sky dome shader!
+  const skyGeo = new THREE.SphereGeometry(65, 32, 24);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uTop:    { value: new THREE.Color(0x0638aa) },
+      uMid:    { value: new THREE.Color(0x1674f5) },
+      uBottom: { value: new THREE.Color(0x6bd4ff) },
+      uGlow:   { value: new THREE.Color(0x4fc3f7) }
+    },
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = normalize(wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uTop, uMid, uBottom, uGlow;
+      varying vec3 vWorldPos;
+      void main() {
+        float h = clamp(vWorldPos.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 col = mix(uBottom, uMid, smoothstep(0.15, 0.56, h));
+        col = mix(col, uTop, smoothstep(0.55, 0.96, h));
+        float horizonHalo = exp(-pow((h - 0.44) * 5.2, 2.0)) * 0.22;
+        col += uGlow * horizonHalo;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  });
+  scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+  const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 140);
+  camera.position.set(0, 2.4, 5.2);
+
+  // Studio 3-point lighting for crisp PS5 pearl-white plastic & glossy black reflections
+  const hemiLight = new THREE.HemisphereLight(0xdaf4ff, 0x1045aa, 1.15);
+  scene.add(hemiLight);
+
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+  keyLight.position.set(4.5, 8.0, 6.0);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(1024, 1024);
+  keyLight.shadow.bias = -0.0005;
+  scene.add(keyLight);
+
+  const rimLight = new THREE.DirectionalLight(0x70e4ff, 1.1);
+  rimLight.position.set(-5.0, 4.0, -5.5);
+  scene.add(rimLight);
+
+  const bottomBounce = new THREE.PointLight(0x38b6ff, 0.95, 16);
+  bottomBounce.position.set(0, -2.5, 1.5);
+  scene.add(bottomBounce);
+
+  // Iconic White Perspective Cyberspace Grid Floor + Glowing Pedestal Ring
+  const floorGroup = new THREE.Group();
+  floorGroup.position.y = -2.35;
+  const grid = new THREE.GridHelper(36, 36, 0x99e8ff, 0x5ab7ff);
+  grid.material.transparent = true;
+  grid.material.opacity = 0.42;
+  floorGroup.add(grid);
+
+  const ringGeo = new THREE.RingGeometry(1.75, 1.92, 64);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0xbff7ff, side: THREE.DoubleSide, transparent: true, opacity: 0.72 });
+  const floorRing = new THREE.Mesh(ringGeo, ringMat);
+  floorRing.rotation.x = -Math.PI / 2;
+  floorRing.position.y = 0.02;
+  floorGroup.add(floorRing);
+
+  const shadowDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(1.72, 48),
+    new THREE.MeshBasicMaterial({ color: 0x052878, transparent: true, opacity: 0.25 })
+  );
+  shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.position.y = 0.01;
+  floorGroup.add(shadowDisc);
+  scene.add(floorGroup);
+
+  // Floating background PlayStation ambient shapes
+  const bgShapes = [];
+  const bgMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, emissive: 0x50b8ff, emissiveIntensity: 0.35,
+    roughness: 0.25, metalness: 0.1, transparent: true, opacity: 0.45
+  });
+  for (let i = 0; i < 24; i++) {
+    const kind = i % 4;
+    let g;
+    if (kind === 0) g = new THREE.TorusGeometry(0.18, 0.045, 10, 22);
+    else if (kind === 1) g = new THREE.OctahedronGeometry(0.17, 0);
+    else if (kind === 2) g = new THREE.BoxGeometry(0.24, 0.24, 0.24);
+    else g = new THREE.TetrahedronGeometry(0.20, 0);
+    const m = new THREE.Mesh(g, bgMat);
+    const ang = (i / 24) * Math.PI * 2;
+    const rad = 5.5 + (i % 5) * 1.9;
+    m.position.set(Math.cos(ang) * rad, -1.6 + (i % 7) * 0.95, Math.sin(ang) * rad - 3.5);
+    m.userData = { speed: 0.3 + (i % 5) * 0.15, baseY: m.position.y, phase: i * 0.7 };
+    scene.add(m);
+    bgShapes.push(m);
+  }
+
+  // =========================================================================
+  // 3. PROCEDURAL TEXTURES FOR PLAYSTATION BUTTON SYMBOLS
+  // =========================================================================
+  function makeSymbolTex(sym, color) {
+    const c = document.createElement('canvas');
+    c.width = 128; c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, 128, 128);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 12;
+    if (sym === 'triangle') {
+      ctx.beginPath(); ctx.moveTo(64, 24); ctx.lineTo(104, 96); ctx.lineTo(24, 96); ctx.closePath(); ctx.stroke();
+    } else if (sym === 'circle') {
+      ctx.beginPath(); ctx.arc(64, 64, 36, 0, Math.PI * 2); ctx.stroke();
+    } else if (sym === 'cross') {
+      ctx.beginPath(); ctx.moveTo(30, 30); ctx.lineTo(98, 98); ctx.moveTo(98, 30); ctx.lineTo(30, 98); ctx.stroke();
+    } else if (sym === 'square') {
+      ctx.strokeRect(30, 30, 68, 68);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  // =========================================================================
+  // 4. HIGH-DETAIL 3D PBR DUALSENSE CONTROLLER MODEL
+  // =========================================================================
+  const controllerRoot = new THREE.Group();
+  scene.add(controllerRoot);
+
+  // Materials (pearl white supports smooth X-Ray glass fade in Stage 5!)
+  const whiteShellMat = new THREE.MeshPhysicalMaterial({
+    color: 0xf7f9fc, roughness: 0.22, metalness: 0.04,
+    clearcoat: 0.72, clearcoatRoughness: 0.16,
+    transparent: true, opacity: 1.0
+  });
+  const blackTrimMat = new THREE.MeshPhysicalMaterial({
+    color: 0x161922, roughness: 0.18, metalness: 0.18,
+    clearcoat: 0.9, clearcoatRoughness: 0.12
+  });
+  const rubberMat = new THREE.MeshStandardMaterial({ color: 0x222630, roughness: 0.78, metalness: 0.05 });
+  const glassCapMat = new THREE.MeshPhysicalMaterial({
+    color: 0xeef6ff, roughness: 0.08, metalness: 0.05, clearcoat: 1.0,
+    transparent: true, opacity: 0.88
+  });
+  const lightbarMat = new THREE.MeshStandardMaterial({
+    color: 0x4fc3f7, emissive: 0x00aaff, emissiveIntensity: 2.2, roughness: 0.15
+  });
+
+  // Main upper body sculpted from smooth rounded spheres & capsules
+  function addWhitePart(geo, pos, rot, scale) {
+    const m = new THREE.Mesh(geo, whiteShellMat);
+    if (pos) m.position.set(...pos);
+    if (rot) m.rotation.set(...rot);
+    if (scale) m.scale.set(...scale);
+    m.castShadow = true; m.receiveShadow = true;
+    controllerRoot.add(m);
+    return m;
+  }
+
+  // Central bridge & upper wings
+  addWhitePart(new THREE.BoxGeometry(2.35, 0.88, 0.62), [0, 0.22, -0.02], [0, 0, 0], [1, 1, 1]);
+  // Smooth rounded left & right face pods
+  addWhitePart(new THREE.SphereGeometry(0.68, 32, 24), [-1.18, 0.16, 0.0], [0, 0, 0], [1.08, 0.94, 0.62]);
+  addWhitePart(new THREE.SphereGeometry(0.68, 32, 24), [ 1.18, 0.16, 0.0], [0, 0, 0], [1.08, 0.94, 0.62]);
+
+  // Sweeping ergonomic DualSense Left & Right Grips (smooth curved tubes!)
+  function buildGrip(sign) {
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sign * 1.16,  0.18, -0.02),
+      new THREE.Vector3(sign * 1.46, -0.35,  0.04),
+      new THREE.Vector3(sign * 1.66, -1.00,  0.12),
+      new THREE.Vector3(sign * 1.72, -1.42,  0.16)
+    ]);
+    const tube = new THREE.TubeGeometry(curve, 24, 0.36, 20, false);
+    // Taper bottom end smoothly
+    const pos = tube.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      if (y < -0.4) {
+        const t = Math.min(1, (-y - 0.4) / 1.1);
+        const cx = sign * (1.46 + t * 0.26);
+        const cz = 0.04 + t * 0.12;
+        pos.setX(i, cx + (pos.getX(i) - cx) * (1 - t * 0.42));
+        pos.setZ(i, cz + (pos.getZ(i) - cz) * (1 - t * 0.35));
+      }
+    }
+    tube.computeVertexNormals();
+    const gripMesh = new THREE.Mesh(tube, whiteShellMat);
+    gripMesh.castShadow = true; gripMesh.receiveShadow = true;
+    controllerRoot.add(gripMesh);
+
+    // Smooth rounded grip tip cap
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.21, 20, 16), whiteShellMat);
+    tip.position.set(sign * 1.72, -1.43, 0.16);
+    controllerRoot.add(tip);
+
+    // Inner obsidian-black grip trim strip
+    const innerCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sign * 0.78, -0.25, 0.15),
+      new THREE.Vector3(sign * 1.18, -0.78, 0.16),
+      new THREE.Vector3(sign * 1.44, -1.25, 0.18)
+    ]);
+    const trim = new THREE.Mesh(new THREE.TubeGeometry(innerCurve, 16, 0.18, 14, false), blackTrimMat);
+    controllerRoot.add(trim);
+  }
+  buildGrip(-1);
+  buildGrip(+1);
+
+  // Glossy obsidian-black lower center faceplate (iconic DualSense silhouette)
+  const lowerBlack = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.74, 0.56), blackTrimMat);
+  lowerBlack.position.set(0, -0.28, 0.04);
+  controllerRoot.add(lowerBlack);
+
+  const lowerRoundL = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 18), blackTrimMat);
+  lowerRoundL.position.set(-0.62, -0.34, 0.12);
+  lowerRoundL.scale.set(1.15, 0.92, 0.65);
+  controllerRoot.add(lowerRoundL);
+  const lowerRoundR = lowerRoundL.clone();
+  lowerRoundR.position.x = 0.62;
+  controllerRoot.add(lowerRoundR);
+
+  // Speaker grille dots + PS button + Mute button
+  const psBtn = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.11, 0.06, 24),
+    new THREE.MeshStandardMaterial({ color: 0x10131a, emissive: 0x1866ff, emissiveIntensity: 0.45, roughness: 0.2 })
+  );
+  psBtn.rotation.x = Math.PI / 2;
+  psBtn.position.set(0, -0.28, 0.34);
+  controllerRoot.add(psBtn);
+
+  const muteBtn = new THREE.Mesh(
+    new THREE.BoxGeometry(0.14, 0.045, 0.05),
+    new THREE.MeshStandardMaterial({ color: 0x222630, emissive: 0xff8800, emissiveIntensity: 0.3 })
+  );
+  muteBtn.position.set(0, -0.49, 0.34);
+  controllerRoot.add(muteBtn);
+
+  for (let row = 0; row < 2; row++) {
+    for (let col = -2; col <= 2; col++) {
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), rubberMat);
+      dot.position.set(col * 0.055, -0.09 - row * 0.055, 0.33);
+      controllerRoot.add(dot);
+    }
+  }
+
+  // Articulated White Touchpad (slides open in Stage 6 Finale!)
+  const touchpadGroup = new THREE.Group();
+  touchpadGroup.position.set(0, 0.36, 0.29);
+  controllerRoot.add(touchpadGroup);
+
+  const touchpadMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff, roughness: 0.16, metalness: 0.04, clearcoat: 0.85,
+    emissive: 0x0088ff, emissiveIntensity: 0.08
+  });
+  const touchpadMesh = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.64, 0.09), touchpadMat);
+  touchpadGroup.add(touchpadMesh);
+
+  // Touchpad live blue ripple ring
+  const touchRipple = new THREE.Mesh(
+    new THREE.RingGeometry(0.04, 0.12, 32),
+    new THREE.MeshBasicMaterial({ color: 0x70f0ff, side: THREE.DoubleSide, transparent: true, opacity: 0.0 })
+  );
+  touchRipple.position.set(0, 0, 0.055);
+  touchpadGroup.add(touchRipple);
+
+  // Neon Lightbar Strips flanking Touchpad
+  const lbLeft = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.62, 0.08), lightbarMat);
+  lbLeft.position.set(-0.635, 0.36, 0.30);
+  lbLeft.rotation.z = 0.09;
+  controllerRoot.add(lbLeft);
+
+  const lbRight = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.62, 0.08), lightbarMat);
+  lbRight.position.set(0.635, 0.36, 0.30);
+  lbRight.rotation.z = -0.09;
+  controllerRoot.add(lbRight);
+
+  // 5 Player LEDs below touchpad
+  for (let i = -2; i <= 2; i++) {
+    const led = new THREE.Mesh(
+      new THREE.SphereGeometry(0.022, 10, 10),
+      new THREE.MeshBasicMaterial({ color: i === 0 ? 0xffffff : 0x3b6099 })
+    );
+    led.position.set(i * 0.09, 0.02, 0.34);
+    controllerRoot.add(led);
+  }
+
+  // Articulated 3D Face Buttons (△ ○ × □)
+  const buttonMeshes = {};
+  function makeFaceButton(key, sym, colorHex, x, y) {
+    const g = new THREE.Group();
+    g.position.set(x, y, 0.34);
+    const mat = glassCapMat.clone();
+    mat.emissive = new THREE.Color(colorHex);
+    mat.emissiveIntensity = 0.12;
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.155, 0.11, 24), mat);
+    cyl.rotation.x = Math.PI / 2;
+    g.add(cyl);
+
+    const iconPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.21, 0.21),
+      new THREE.MeshBasicMaterial({ map: makeSymbolTex(sym, colorHex), transparent: true })
+    );
+    iconPlane.position.z = 0.062;
+    g.add(iconPlane);
+    controllerRoot.add(g);
+    buttonMeshes[key] = { group: g, mat, baseZ: 0.34, color: colorHex };
+  }
+  makeFaceButton('triangle', 'triangle', '#2ee59d', 1.24,  0.46);
+  makeFaceButton('circle',   'circle',   '#ff5a6e', 1.54,  0.18);
+  makeFaceButton('cross',    'cross',    '#4fc3f7', 1.24, -0.10);
+  makeFaceButton('square',   'square',   '#f07cff', 0.94,  0.18);
+
+  // Articulated 3D D-Pad (↑ ↓ ← →)
+  function makeDpadPetal(key, x, y, rotZ) {
+    const g = new THREE.Group();
+    g.position.set(x, y, 0.34);
+    const mat = glassCapMat.clone();
+    mat.emissive = new THREE.Color('#4fc3f7');
+    mat.emissiveIntensity = 0.06;
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.22, 0.10), mat);
+    box.rotation.z = rotZ;
+    g.add(box);
+    controllerRoot.add(g);
+    buttonMeshes[key] = { group: g, mat, baseZ: 0.34, color: '#4fc3f7' };
+  }
+  makeDpadPetal('dpadUp',    -1.24,  0.40, 0);
+  makeDpadPetal('dpadDown',  -1.24, -0.04, 0);
+  makeDpadPetal('dpadLeft',  -1.46,  0.18, Math.PI / 2);
+  makeDpadPetal('dpadRight', -1.02,  0.18, Math.PI / 2);
+
+  // Articulated 3D Analog Sticks
+  function buildStick(x, y) {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, y, 0.25);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.27, 0.028, 12, 32),
+      new THREE.MeshBasicMaterial({ color: 0x4fc3f7, transparent: true, opacity: 0.45 })
+    );
+    ring.position.z = 0.04;
+    pivot.add(ring);
+
+    const stickTilt = new THREE.Group();
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 0.26, 20), blackTrimMat);
+    stem.rotation.x = Math.PI / 2;
+    stem.position.z = 0.12;
+    stickTilt.add(stem);
+
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.09, 28), rubberMat);
+    cap.rotation.x = Math.PI / 2;
+    cap.position.z = 0.26;
+    stickTilt.add(cap);
+
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.032, 12, 28), blackTrimMat);
+    rim.position.z = 0.30;
+    stickTilt.add(rim);
+
+    pivot.add(stickTilt);
+    controllerRoot.add(pivot);
+    return { tilt: stickTilt, ring };
+  }
+  const leftStick3D = buildStick(-0.58, -0.34);
+  const rightStick3D = buildStick(0.58, -0.34);
+
+  // Articulated 3D Bumpers (L1 / R1)
+  function buildBumper(key, sign) {
+    const g = new THREE.Group();
+    g.position.set(sign * 1.18, 0.72, -0.05);
+    const mat = blackTrimMat.clone();
+    mat.emissive = new THREE.Color('#4fc3f7');
+    mat.emissiveIntensity = 0.0;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.16, 0.36), mat);
+    mesh.rotation.z = -sign * 0.12;
+    g.add(mesh);
+    controllerRoot.add(g);
+    buttonMeshes[key] = { group: g, mat, baseY: 0.72, isBumper: true, color: '#4fc3f7' };
+  }
+  buildBumper('l1', -1);
+  buildBumper('r1', +1);
+
+  // Articulated 3D Adaptive Triggers (L2 / R2) + Glowing Internal Helical Coil Springs & Gears!
+  function buildAdaptiveTrigger(sign) {
+    const housing = new THREE.Group();
+    housing.position.set(sign * 1.16, 0.56, -0.32);
+    controllerRoot.add(housing);
+
+    // Trigger hinge pivot
+    const pivot = new THREE.Group();
+    const mat = blackTrimMat.clone();
+    mat.emissive = new THREE.Color(sign < 0 ? '#4fc3f7' : '#ff9800');
+    mat.emissiveIntensity = 0.1;
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.44, 0.24), mat);
+    blade.position.set(0, -0.18, -0.14);
+    blade.rotation.x = 0.32;
+    pivot.add(blade);
+    housing.add(pivot);
+
+    // Glowing 3D Helical Coil Spring (visible in Stage 3 Adaptive Triggers!)
+    const springPts = [];
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40;
+      const ang = t * Math.PI * 8;
+      springPts.push(new THREE.Vector3(Math.cos(ang) * 0.13, -0.18 + Math.sin(ang) * 0.13, -0.02 - t * 0.36));
+    }
+    const springMat = new THREE.MeshStandardMaterial({
+      color: sign < 0 ? 0x56ccf2 : 0xffaa33,
+      emissive: sign < 0 ? 0x00aaff : 0xff6600,
+      emissiveIntensity: 0.9, metalness: 0.7, roughness: 0.2
+    });
+    const springMesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(springPts), 48, 0.026, 8, false), springMat);
+    springMesh.visible = false;
+    housing.add(springMesh);
+
+    // Mechanical Gear Wheel next to spring
+    const gear = new THREE.Mesh(
+      new THREE.TorusGeometry(0.18, 0.045, 8, 12),
+      new THREE.MeshStandardMaterial({ color: 0xe6f2ff, metalness: 0.85, roughness: 0.2, emissive: 0x0066ff, emissiveIntensity: 0.35 })
+    );
+    gear.position.set(sign * -0.34, -0.14, -0.18);
+    gear.rotation.y = Math.PI / 2;
+    gear.visible = false;
+    housing.add(gear);
+
+    return { pivot, mat, springMesh, springMat, gear };
+  }
+  const triggerL2 = buildAdaptiveTrigger(-1);
+  const triggerR2 = buildAdaptiveTrigger(+1);
+
+  // Visible Internal Dual Voice-Coil Haptic Motors (glow during X-Ray & vibration!)
+  const motorMatL = new THREE.MeshStandardMaterial({ color: 0xffb74d, emissive: 0x00aaff, emissiveIntensity: 0.5, metalness: 0.8, roughness: 0.25 });
+  const motorMatR = motorMatL.clone();
+  const motorL = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.44, 18), motorMatL);
+  motorL.position.set(-1.46, -0.78, 0.05); motorL.rotation.z = -0.32; motorL.visible = false;
+  controllerRoot.add(motorL);
+  const motorR = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.44, 18), motorMatR);
+  motorR.position.set( 1.46, -0.78, 0.05); motorR.rotation.z =  0.32; motorR.visible = false;
+  controllerRoot.add(motorR);
+
+  // =========================================================================
+  // 5. 3D ASTRO BOT BUILDER (HERO ASTRO + 12 MINI BOTS INSIDE DUALSENSE!)
+  // =========================================================================
+  function createAstroBot(scale = 1.0) {
+    const bot = new THREE.Group();
+    const wMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.18, clearcoat: 0.9 });
+    const bMat = new THREE.MeshStandardMaterial({ color: 0x0b6cff, emissive: 0x0044cc, emissiveIntensity: 0.3, roughness: 0.25 });
+    const visorMat = new THREE.MeshPhysicalMaterial({ color: 0x091124, roughness: 0.08, clearcoat: 1.0 });
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x70f8ff });
+
+    // Body + Cape
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 18, 16), wMat);
+    body.scale.set(0.95, 1.08, 0.85);
+    bot.add(body);
+
+    const chestRing = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.025, 8, 20), bMat);
+    chestRing.position.set(0, 0.02, 0.12);
+    bot.add(chestRing);
+
+    const cape = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.42, 16, 1, true), bMat);
+    cape.position.set(0, -0.05, -0.14);
+    cape.rotation.x = 0.25;
+    bot.add(cape);
+
+    // Head + Visor + Glowing Cyan Eyes
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.29, 22, 18), wMat);
+    head.position.y = 0.38;
+    head.scale.set(1.06, 0.95, 0.96);
+    bot.add(head);
+
+    const visor = new THREE.Mesh(new THREE.SphereGeometry(0.25, 20, 16), visorMat);
+    visor.position.set(0, 0.38, 0.10);
+    visor.scale.set(1.0, 0.72, 0.75);
+    bot.add(visor);
+
+    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.048, 12, 12), eyeMat);
+    eyeL.position.set(-0.095, 0.39, 0.29);
+    const eyeR = eyeL.clone();
+    eyeR.position.x = 0.095;
+    bot.add(eyeL, eyeR);
+
+    // Antenna
+    const antStem = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.18, 8), wMat);
+    antStem.position.set(0, 0.72, 0);
+    const antTip = new THREE.Mesh(new THREE.SphereGeometry(0.048, 12, 12), eyeMat);
+    antTip.position.set(0, 0.82, 0);
+    bot.add(antStem, antTip);
+
+    // Articulated Arms
+    const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.26, 10), wMat);
+    armL.position.set(-0.28, 0.08, 0.02); armL.rotation.z = 0.65;
+    const armR = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.26, 10), wMat);
+    armR.position.set( 0.28, 0.08, 0.02); armR.rotation.z = -0.65;
+    bot.add(armL, armR);
+
+    // Blue laser jet boots
+    const jetMat = new THREE.MeshBasicMaterial({ color: 0x60f4ff, transparent: true, opacity: 0.0 });
+    const jetL = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.48, 12), jetMat);
+    jetL.position.set(-0.11, -0.46, 0); jetL.rotation.x = Math.PI;
+    const jetR = jetL.clone(); jetR.position.x = 0.11;
+    bot.add(jetL, jetR);
+
+    bot.scale.setScalar(scale);
+    bot.userData = { armL, armR, jetMat };
+    return bot;
+  }
+
+  // 12 Miniature 3D Astro Bots living INSIDE the DualSense (Stage 5!)
+  const interiorBotsGroup = new THREE.Group();
+  interiorBotsGroup.visible = false;
+  controllerRoot.add(interiorBotsGroup);
+  const miniBots = [];
+  for (let i = 0; i < 12; i++) {
+    const mb = createAstroBot(0.32);
+    mb.position.set((Math.random() - 0.5) * 1.9, (Math.random() - 0.5) * 0.55, (Math.random() - 0.5) * 0.15);
+    mb.userData.vx = (Math.random() - 0.5) * 0.04;
+    mb.userData.vy = (Math.random() - 0.5) * 0.04;
+    mb.userData.phase = i * 0.55;
+    interiorBotsGroup.add(mb);
+    miniBots.push(mb);
+  }
+
+  // Hero 3D Astro Bot (pops out of Touchpad Launch Bay in Stage 6 Finale!)
+  const heroAstro = createAstroBot(1.18);
+  heroAstro.position.set(0, 0.25, 0.05);
+  heroAstro.visible = false;
+  controllerRoot.add(heroAstro);
+
+  // =========================================================================
+  // 6. 3D PLAYSTATION WIND TURBINE / PINWHEEL (STAGE 4 MIC BLOW!)
+  // =========================================================================
+  const fanGroup = new THREE.Group();
+  fanGroup.position.set(0, 1.48, 0.05);
+  fanGroup.scale.setScalar(0.001);
+  fanGroup.visible = false;
+  controllerRoot.add(fanGroup);
+
+  const fanPole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.045, 0.06, 1.15, 16),
+    new THREE.MeshStandardMaterial({ color: 0xeaf4ff, metalness: 0.4, roughness: 0.25 })
+  );
+  fanPole.position.y = -0.56;
+  fanGroup.add(fanPole);
+
+  const fanHub = new THREE.Group();
+  fanGroup.add(fanHub);
+  const bladeColors = [0x4fc3f7, 0x0070d1, 0x2ee59d, 0xff5a6e];
+  for (let i = 0; i < 4; i++) {
+    const bGroup = new THREE.Group();
+    bGroup.rotation.z = (i * Math.PI) / 2;
+    const blade = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.72, 0.04),
+      new THREE.MeshPhysicalMaterial({ color: bladeColors[i], clearcoat: 0.9, roughness: 0.18 })
+    );
+    blade.position.set(0.06, 0.38, 0);
+    blade.rotation.y = 0.28;
+    bGroup.add(blade);
+    fanHub.add(bGroup);
+  }
+  const hubCap = new THREE.Mesh(new THREE.SphereGeometry(0.14, 18, 16), new THREE.MeshPhysicalMaterial({ color: 0xffffff, clearcoat: 1.0 }));
+  fanHub.add(hubCap);
+
+  // =========================================================================
+  // 7. 3D PARTICLE & CONFETTI SYSTEM
+  // =========================================================================
+  const particles = [];
+  const pGeos = [
+    new THREE.OctahedronGeometry(0.065, 0),
+    new THREE.BoxGeometry(0.08, 0.08, 0.02),
+    new THREE.TorusGeometry(0.055, 0.018, 6, 14)
+  ];
+  function spawnBurst(worldPos, count, colorHex, speed = 0.12) {
+    for (let i = 0; i < count; i++) {
+      const m = new THREE.Mesh(
+        pGeos[i % pGeos.length],
+        new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 })
+      );
+      m.position.copy(worldPos);
+      const theta = Math.random() * Math.PI * 2;
+      const phi = (Math.random() - 0.35) * Math.PI;
+      const sp = speed * (0.55 + Math.random() * 0.9);
+      m.userData = {
+        vx: Math.cos(theta) * Math.cos(phi) * sp,
+        vy: Math.abs(Math.sin(phi)) * sp + 0.04,
+        vz: Math.sin(theta) * Math.cos(phi) * sp,
+        life: 1.0,
+        spin: (Math.random() - 0.5) * 0.25
+      };
+      scene.add(m);
+      particles.push(m);
+    }
+  }
+
+  // =========================================================================
+  // 8. LIVE STATE & STAGE PROGRESSION
+  // =========================================================================
+  let currentStage = 0;
+  let stageCompletedLock = false;
+
+  // Live hardware inputs pushed from Kotlin @ 60 FPS
+  const inp = { lx: 0, ly: 0, rx: 0, ry: 0, l2: 0, r2: 0, mask: 0, gx: 0, gy: 0, gz: 0, mic: 0 };
+  let prevMask = 0;
+
+  // Per-stage progress
+  let touchpadProgress = 0;
+  let testedBtns = new Set();
+  let l2Done = false, r2Done = false;
+  let fanSpeed = 0, fanProgress = 0, manualWind = false;
+  let shakeProgress = 0, lastBotImpactMs = 0;
+  let finaleLaunched = false, finaleAnim = 0;
+
+  // UI refs
+  const dotsWrap = document.getElementById('progress-dots');
+  const elKicker = document.getElementById('stage-kicker');
+  const elTitle  = document.getElementById('stage-title');
+  const elDesc   = document.getElementById('stage-desc');
+  const elMLabel = document.getElementById('meter-label');
+  const elMVal   = document.getElementById('meter-val');
+  const elMFill  = document.getElementById('meter-fill');
+  const btnAct   = document.getElementById('btn-action');
+  const btnNext  = document.getElementById('btn-next');
+  const btnSkip  = document.getElementById('btn-skip');
+  const elBadge  = document.getElementById('badge-pop');
+  const elFlash  = document.getElementById('white-flash');
+
+  function setLightbarRgb(r, g, b) {
+    lightbarMat.color.setRGB(r / 255, g / 255, b / 255);
+    lightbarMat.emissive.setRGB(r / 255, g / 255, b / 255);
+  }
+
+  function showSuccessBadge(text) {
+    elBadge.textContent = text;
+    elBadge.classList.add('show');
+    setTimeout(() => elBadge.classList.remove('show'), 900);
+  }
+
+  function updateMeter(pct, text) {
+    const p = Math.max(0, Math.min(100, Math.round(pct * 100)));
+    elMFill.style.width = p + '%';
+    elMVal.textContent = text || (p + '%');
+  }
+
+  function renderDots() {
+    dotsWrap.innerHTML = '';
+    STAGES.forEach((_, i) => {
+      const d = document.createElement('div');
+      d.className = 'dot' + (i < currentStage ? ' done' : '') + (i === currentStage ? ' active' : '');
+      d.onclick = () => goToStage(i);
+      dotsWrap.appendChild(d);
+    });
+  }
+
+  function goToStage(idx) {
+    if (idx >= STAGES.length) { finishDemo(); return; }
+    currentStage = idx;
+    stageCompletedLock = false;
+    manualWind = false;
+    btnAct.classList.remove('on');
+
+    const st = STAGES[idx];
+    elKicker.textContent = st.kicker;
+    elTitle.textContent = st.title;
+    elDesc.textContent = st.desc;
+    elMLabel.textContent = st.meterLabel;
+    btnAct.textContent = st.actionLabel;
+    btnNext.textContent = idx === STAGES.length - 1 ? 'Войти в DSX →' : 'Далее →';
+    renderDots();
+    setLightbarRgb(...st.rgb);
+    updateMeter(0, '0%');
+
+    // Toggle stage-specific 3D props
+    triggerL2.springMesh.visible = (idx === 2);
+    triggerR2.springMesh.visible = (idx === 2);
+    triggerL2.gear.visible = (idx === 2);
+    triggerR2.gear.visible = (idx === 2);
+
+    fanGroup.visible = (idx === 3);
+    interiorBotsGroup.visible = (idx === 4);
+    motorL.visible = (idx === 4);
+    motorR.visible = (idx === 4);
+    heroAstro.visible = (idx === 5);
+
+    if (idx === 5) {
+      finaleLaunched = false;
+      finaleAnim = 0;
+      heroAstro.position.set(0, 0.25, 0.05);
+      heroAstro.scale.setScalar(1.18);
+      heroAstro.userData.jetMat.opacity = 0;
+    }
+
+    callNative('onStageChanged', idx);
+  }
+
+  function completeCurrentStage(badgeText) {
+    if (stageCompletedLock) return;
+    stageCompletedLock = true;
+    showSuccessBadge(badgeText || 'ОТЛИЧНО! ✓');
+    callNative('playAstroSound', 'STAGE_CLEAR', 1.0);
+    spawnBurst(new THREE.Vector3(0, 0.5, 0.4), 26, 0x7cf7ff, 0.16);
+    setTimeout(() => goToStage(currentStage + 1), 950);
+  }
+
+  function triggerFinaleLaunch() {
+    if (finaleLaunched) return;
+    finaleLaunched = true;
+    updateMeter(1, 'ПОЕХАЛИ! 🚀');
+    showSuccessBadge('ASTRO ЗАПУЩЕН! 🚀');
+    callNative('playAstroSound', 'ASTRO_LAUNCH', 1.0);
+    callNative('pulseHaptic', 180, 255, 420, 86, 204, 242);
+    spawnBurst(new THREE.Vector3(0, 0.55, 0.3), 48, 0xffffff, 0.22);
+    spawnBurst(new THREE.Vector3(0, 0.55, 0.3), 36, 0x4fc3f7, 0.19);
+    spawnBurst(new THREE.Vector3(0, 0.55, 0.3), 24, 0x2ee59d, 0.17);
+  }
+
+  function finishDemo() {
+    elFlash.classList.add('show');
+    setTimeout(() => callNative('onDemoFinished'), 420);
+  }
+
+  // UI Button handlers (touch fallback + manual triggers)
+  btnSkip.onclick = () => finishDemo();
+  btnNext.onclick = () => {
+    if (currentStage === 5 && !finaleLaunched) triggerFinaleLaunch();
+    else goToStage(currentStage + 1);
+  };
+  btnAct.onclick = () => {
+    if (currentStage === 0) {
+      triggerTouchpadPulse(0, 0);
+    } else if (currentStage === 1) {
+      const syms = ['cross', 'circle', 'triangle', 'square', 'l1', 'r1'];
+      const pick = syms[testedBtns.size % syms.length];
+      triggerButtonEffect(pick);
+    } else if (currentStage === 2) {
+      l2Done = true; r2Done = true;
+      callNative('playAstroSound', 'TRIGGER_SNAP', 1.1);
+      callNative('pulseHaptic', 190, 255, 90, 86, 204, 242);
+      updateMeter(1, 'L2 ✓ • R2 ✓');
+      completeCurrentStage('ТРИГГЕРЫ ✓');
+    } else if (currentStage === 3) {
+      manualWind = !manualWind;
+      btnAct.classList.toggle('on', manualWind);
+      btnAct.textContent = manualWind ? 'Ветер дует 💨' : 'Подуть 💨';
+    } else if (currentStage === 4) {
+      shakeProgress = Math.min(1, shakeProgress + 0.34);
+      miniBots.forEach(b => { b.userData.vx = (Math.random() - 0.5) * 0.25; b.userData.vy = 0.14; });
+      callNative('playAstroSound', 'BOT_CLINK', 1.0);
+      callNative('pulseHaptic', 180, 180, 65, 79, 195, 247);
+      if (shakeProgress >= 1) completeCurrentStage('ГИРОСКОП ✓');
+    } else if (currentStage === 5) {
+      triggerFinaleLaunch();
+    }
+  };
+
+  // Direct touch/swipe gestures on the 3D canvas!
+  let touchStartY = null;
+  wrap.addEventListener('pointerdown', (e) => {
+    touchStartY = e.clientY;
+    if (currentStage === 0) {
+      const nx = (e.clientX / window.innerWidth - 0.5) * 0.9;
+      const ny = -(e.clientY / window.innerHeight - 0.5) * 0.5;
+      triggerTouchpadPulse(nx, ny);
+    }
+  });
+  wrap.addEventListener('pointermove', (e) => {
+    if (touchStartY !== null) {
+      if (currentStage === 0) {
+        const nx = (e.clientX / window.innerWidth - 0.5) * 0.9;
+        const ny = -(e.clientY / window.innerHeight - 0.5) * 0.45;
+        touchRipple.position.set(nx, ny, 0.056);
+        touchRipple.material.opacity = 0.95;
+        touchpadProgress = Math.min(1, touchpadProgress + 0.018);
+        updateMeter(touchpadProgress);
+        if (touchpadProgress >= 1) completeCurrentStage('ТАЧПАД ✓');
+      } else if (currentStage === 5 && (touchStartY - e.clientY) > 45) {
+        triggerFinaleLaunch();
+      }
+    }
+  });
+  wrap.addEventListener('pointerup', () => { touchStartY = null; });
+
+  function triggerTouchpadPulse(nx, ny) {
+    touchRipple.position.set(nx, ny, 0.056);
+    touchRipple.scale.setScalar(1.0);
+    touchRipple.material.opacity = 1.0;
+    touchpadGroup.position.z = 0.25;
+    touchpadProgress = Math.min(1, touchpadProgress + 0.35);
+    updateMeter(touchpadProgress);
+    callNative('playAstroSound', 'BUTTON_POP', 1.15);
+    callNative('pulseHaptic', 55, 195, 42, 86, 204, 242);
+    spawnBurst(new THREE.Vector3(nx * 0.5, 0.45, 0.45), 14, 0x7cf7ff, 0.11);
+    if (touchpadProgress >= 1) completeCurrentStage('ТАЧПАД ✓');
+  }
+
+  const BTN_COLORS = {
+    cross: [50, 155, 255], circle: [255, 70, 95], triangle: [46, 229, 157], square: [240, 110, 235],
+    l1: [86, 204, 242], r1: [86, 204, 242],
+    dpadUp: [255, 215, 60], dpadDown: [255, 215, 60], dpadLeft: [255, 215, 60], dpadRight: [255, 215, 60]
+  };
+  function triggerButtonEffect(key) {
+    const col = BTN_COLORS[key] || [86, 204, 242];
+    setLightbarRgb(...col);
+    testedBtns.add(key);
+    const bm = buttonMeshes[key];
+    if (bm) {
+      const wp = new THREE.Vector3();
+      bm.group.getWorldPosition(wp);
+      spawnBurst(wp, 12, bm.color, 0.10);
+    }
+    callNative('playAstroSound', 'BUTTON_POP', 0.85 + Math.min(testedBtns.size, 8) * 0.08);
+    callNative('pulseHaptic', 55, 195, 36, col[0], col[1], col[2]);
+    const pct = Math.min(1, testedBtns.size / 5);
+    updateMeter(pct, testedBtns.size + ' / 5');
+    if (testedBtns.size >= 5) completeCurrentStage('КНОПКИ ✓');
+  }
+
+  // =========================================================================
+  // 9. BRIDGE INPUT FROM KOTLIN @ 60 FPS
+  // Bitmask: 0:cross 1:circle 2:square 3:triangle 4:l1 5:r1 6:up 7:down 8:left 9:right 10:touchpad 11:l3 12:r3
+  // =========================================================================
+  window.onDsxInput = function(lx, ly, rx, ry, l2, r2, mask, gx, gy, gz, mic) {
+    inp.lx = lx; inp.ly = ly; inp.rx = rx; inp.ry = ry;
+    inp.l2 = l2; inp.r2 = r2; inp.mask = mask;
+    inp.gx = gx; inp.gy = gy; inp.gz = gz; inp.mic = mic;
+
+    const rising = mask & (~prevMask);
+    prevMask = mask;
+
+    const bitMap = [
+      [0, 'cross'], [1, 'circle'], [2, 'square'], [3, 'triangle'],
+      [4, 'l1'], [5, 'r1'], [6, 'dpadUp'], [7, 'dpadDown'], [8, 'dpadLeft'], [9, 'dpadRight']
+    ];
+
+    if (currentStage === 0 && (rising & (1 << 10))) {
+      triggerTouchpadPulse(0, 0);
+    } else if (currentStage === 1) {
+      for (const [b, name] of bitMap) {
+        if (rising & (1 << b)) triggerButtonEffect(name);
+      }
+    } else if (currentStage === 2) {
+      if (l2 >= 0.80 && !l2Done) {
+        l2Done = true;
+        setLightbarRgb(46, 229, 157);
+        callNative('playAstroSound', 'TRIGGER_SNAP', 0.90);
+        callNative('pulseHaptic', 235, 95, 75, 46, 229, 157);
+        spawnBurst(new THREE.Vector3(-1.16, 0.56, -0.55), 18, 0x56ccf2, 0.14);
+      }
+      if (r2 >= 0.80 && !r2Done) {
+        r2Done = true;
+        setLightbarRgb(255, 160, 40);
+        callNative('playAstroSound', 'TRIGGER_SNAP', 1.18);
+        callNative('pulseHaptic', 110, 255, 75, 255, 160, 40);
+        spawnBurst(new THREE.Vector3( 1.16, 0.56, -0.55), 18, 0xffaa33, 0.14);
+      }
+      const p = (l2Done ? 0.5 : l2 * 0.45) + (r2Done ? 0.5 : r2 * 0.45);
+      updateMeter(p, (l2Done ? 'L2 ✓' : 'L2 ' + Math.round(l2 * 100) + '%') + ' · ' + (r2Done ? 'R2 ✓' : 'R2 ' + Math.round(r2 * 100) + '%'));
+      if (l2Done && r2Done) completeCurrentStage('ТРИГГЕРЫ ✓');
+    } else if (currentStage === 5 && (rising & ((1 << 0) | (1 << 10)))) {
+      triggerFinaleLaunch();
+    }
+  };
+
+  // =========================================================================
+  // 10. 60 FPS ANIMATION & PHYSICS LOOP
+  // =========================================================================
+  const targetCamPos = new THREE.Vector3();
+  const targetLook = new THREE.Vector3();
+  const smoothLook = new THREE.Vector3(0, 0.2, 0);
+  const clock = new THREE.Clock();
+
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    const t = clock.elapsedTime;
+    const st = STAGES[currentStage];
+    const portrait = window.innerHeight > window.innerWidth;
+    const distScale = portrait ? 1.38 : 0.96;
+
+    // 1. Smooth 3D Camera Choreography
+    targetCamPos.set(st.camPos[0] * distScale, st.camPos[1] * (portrait ? 1.08 : 1.0), st.camPos[2] * distScale);
+    targetLook.set(st.camLook[0], st.camLook[1], st.camLook[2]);
+    camera.position.lerp(targetCamPos, 0.075);
+    smoothLook.lerp(targetLook, 0.085);
+    camera.lookAt(smoothLook);
+
+    // 2. Floating 3D DualSense hover + Real 6-Axis Gyroscope Rotation!
+    const gyroWeight = (currentStage === 4) ? 0.22 : 0.08;
+    const aimRx = st.ctrlRot[0] + Math.sin(t * 1.4) * 0.04 + Math.max(-0.55, Math.min(0.55, inp.gx * gyroWeight + inp.ly * 0.16));
+    const aimRy = st.ctrlRot[1] + Math.sin(t * 0.85) * 0.05 + Math.max(-0.65, Math.min(0.65, inp.gy * gyroWeight + inp.lx * 0.20));
+    const aimRz = st.ctrlRot[2] + Math.max(-0.45, Math.min(0.45, inp.gz * gyroWeight * 0.7));
+    controllerRoot.rotation.x += (aimRx - controllerRoot.rotation.x) * 0.14;
+    controllerRoot.rotation.y += (aimRy - controllerRoot.rotation.y) * 0.14;
+    controllerRoot.rotation.z += (aimRz - controllerRoot.rotation.z) * 0.14;
+    controllerRoot.position.y = Math.sin(t * 1.9) * 0.07;
+
+    // 3. Smooth X-Ray Glass Fade for Stage 5 (Bots Inside DualSense!)
+    const desiredOpacity = (currentStage === 4) ? 0.26 : 1.0;
+    whiteShellMat.opacity += (desiredOpacity - whiteShellMat.opacity) * 0.08;
+
+    // 4. Touchpad spring return + Stage 6 Hatch Slide Open!
+    const desiredTpY = (currentStage === 5) ? (0.36 + (finaleLaunched ? 0.42 : 0.18)) : 0.36;
+    const desiredTpZ = (currentStage === 5) ? (0.29 - (finaleLaunched ? 0.12 : 0.04)) : 0.29;
+    touchpadGroup.position.y += (desiredTpY - touchpadGroup.position.y) * 0.12;
+    touchpadGroup.position.z += (desiredTpZ - touchpadGroup.position.z) * 0.18;
+    if (touchRipple.material.opacity > 0.01) {
+      touchRipple.scale.addScalar(dt * 3.2);
+      touchRipple.material.opacity = Math.max(0, touchRipple.material.opacity - dt * 1.9);
+    }
+
+    // 5. Articulated 3D Buttons, Sticks & Adaptive Triggers
+    const keyBits = [
+      [0,'cross'],[1,'circle'],[2,'square'],[3,'triangle'],
+      [4,'l1'],[5,'r1'],[6,'dpadUp'],[7,'dpadDown'],[8,'dpadLeft'],[9,'dpadRight']
+    ];
+    for (const [b, name] of keyBits) {
+      const bm = buttonMeshes[name];
+      if (!bm) continue;
+      const down = (inp.mask & (1 << b)) !== 0;
+      if (bm.isBumper) {
+        bm.group.position.y += ((down ? bm.baseY - 0.06 : bm.baseY) - bm.group.position.y) * 0.35;
+      } else {
+        bm.group.position.z += ((down ? bm.baseZ - 0.06 : bm.baseZ) - bm.group.position.z) * 0.35;
+      }
+      bm.mat.emissiveIntensity += ((down ? 1.8 : 0.10) - bm.mat.emissiveIntensity) * 0.25;
+    }
+
+    leftStick3D.tilt.rotation.x = inp.ly * 0.42;
+    leftStick3D.tilt.rotation.y = inp.lx * 0.42;
+    rightStick3D.tilt.rotation.x = inp.ry * 0.42;
+    rightStick3D.tilt.rotation.y = inp.rx * 0.42;
+
+    // Articulated L2 / R2 + Compressing 3D Helical Springs & Rotating Gears!
+    triggerL2.pivot.rotation.x = -inp.l2 * 0.56;
+    triggerR2.pivot.rotation.x = -inp.r2 * 0.56;
+    triggerL2.springMesh.scale.z = 1.0 - inp.l2 * 0.48;
+    triggerR2.springMesh.scale.z = 1.0 - inp.r2 * 0.48;
+    triggerL2.gear.rotation.x = inp.l2 * 3.5;
+    triggerR2.gear.rotation.x = inp.r2 * 3.5;
+    triggerL2.mat.emissiveIntensity = 0.12 + inp.l2 * 1.4;
+    triggerR2.mat.emissiveIntensity = 0.12 + inp.r2 * 1.4;
+
+    // 6. Stage 4: 3D PlayStation Wind Turbine Physics!
+    if (currentStage === 3) {
+      const targetScale = 1.0;
+      fanGroup.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), 0.12);
+      const effWind = Math.max(manualWind ? 0.85 : 0, (inp.mic - 0.14) * 1.35);
+      fanSpeed = Math.min(34, fanSpeed * 0.94 + effWind * 1.65);
+      fanHub.rotation.z -= fanSpeed * dt * 1.1;
+      if (effWind > 0.08) {
+        fanProgress = Math.min(1, fanProgress + effWind * dt * 0.42);
+        updateMeter(fanProgress, Math.round(fanProgress * 100) + '%');
+        if (Math.random() < 0.45) {
+          spawnBurst(new THREE.Vector3((Math.random() - 0.5) * 0.9, 1.48 + (Math.random() - 0.5) * 0.5, 0.35), 1, 0xb9f7ff, 0.08);
+        }
+        if (fanProgress >= 1) completeCurrentStage('ВЕТРЯК ✓');
+      }
+    } else {
+      fanGroup.scale.lerp(new THREE.Vector3(0.001, 0.001, 0.001), 0.2);
+    }
+
+    // 7. Stage 5: 12 3D Astro Bots Tumbling Inside the DualSense + Stereo L/R HD Hits!
+    if (currentStage === 4) {
+      const ax = (inp.gy * 0.006) + (inp.lx * 0.012);
+      const ay = (-inp.gx * 0.006) - (inp.ly * 0.010) - 0.003;
+      const shakeMag = Math.abs(inp.gx) + Math.abs(inp.gy) + Math.abs(inp.gz) + Math.abs(inp.lx) * 2.0;
+      let hitL = false, hitR = false;
+      for (const b of miniBots) {
+        b.userData.vx = Math.max(-0.08, Math.min(0.08, (b.userData.vx + ax) * 0.95));
+        b.userData.vy = Math.max(-0.08, Math.min(0.08, (b.userData.vy + ay) * 0.95));
+        b.position.x += b.userData.vx;
+        b.position.y += b.userData.vy;
+        if (b.position.x < -1.15) { b.position.x = -1.15; if (Math.abs(b.userData.vx) > 0.016) hitL = true; b.userData.vx = Math.abs(b.userData.vx) * 0.72; }
+        if (b.position.x >  1.15) { b.position.x =  1.15; if (Math.abs(b.userData.vx) > 0.016) hitR = true; b.userData.vx = -Math.abs(b.userData.vx) * 0.72; }
+        if (b.position.y < -0.45) { b.position.y = -0.45; b.userData.vy = Math.abs(b.userData.vy) * 0.65; }
+        if (b.position.y >  0.48) { b.position.y =  0.48; b.userData.vy = -Math.abs(b.userData.vy) * 0.65; }
+        b.rotation.z = -b.userData.vx * 8.0;
+        b.userData.armL.rotation.z = 0.65 + Math.sin(t * 9 + b.userData.phase) * 0.4;
+        b.userData.armR.rotation.z = -0.65 - Math.sin(t * 9 + b.userData.phase) * 0.4;
+      }
+      if (shakeMag > 0.85) {
+        shakeProgress = Math.min(1, shakeProgress + shakeMag * dt * 0.16);
+        updateMeter(shakeProgress);
+        if (shakeProgress >= 1) completeCurrentStage('БОТЫ В ВОСТОРГЕ ✓');
+      }
+      const now = performance.now();
+      if ((hitL || hitR) && now - lastBotImpactMs > 110) {
+        lastBotImpactMs = now;
+        motorMatL.emissiveIntensity = hitL ? 2.5 : 0.3;
+        motorMatR.emissiveIntensity = hitR ? 2.5 : 0.3;
+        callNative('pulseHaptic', hitL ? 210 : 20, hitR ? 210 : 20, 40, 79, 195, 247);
+        if (Math.random() < 0.45) callNative('playAstroSound', 'BOT_CLINK', hitL ? 0.92 : 1.14);
+      }
+      motorMatL.emissiveIntensity *= 0.92;
+      motorMatR.emissiveIntensity *= 0.92;
+    }
+
+    // 8. Stage 6: Hero 3D Astro Bot Waving & Rocket Launching!
+    if (currentStage === 5) {
+      heroAstro.userData.armL.rotation.z = 0.75 + Math.sin(t * 8) * 0.45;
+      heroAstro.userData.armR.rotation.z = -0.75 - Math.sin(t * 8) * 0.45;
+      if (!finaleLaunched) {
+        heroAstro.position.y = 0.58 + Math.sin(t * 3.5) * 0.06;
+        heroAstro.rotation.y = Math.sin(t * 1.6) * 0.25;
+      } else {
+        finaleAnim = Math.min(1, finaleAnim + dt * 0.72);
+        const ease = finaleAnim * finaleAnim;
+        heroAstro.position.y = 0.60 + ease * 7.5;
+        heroAstro.rotation.y += dt * 7.5;
+        heroAstro.userData.jetMat.opacity = 0.92;
+        if (Math.random() < 0.75) {
+          spawnBurst(new THREE.Vector3(0, heroAstro.position.y - 0.4, 0.1), 2, 0x70f8ff, 0.10);
+        }
+        if (finaleAnim >= 1) finishDemo();
+      }
+    }
+
+    // 9. Ambient floating background shapes & burst particles
+    for (const s of bgShapes) {
+      s.rotation.x += dt * s.userData.speed;
+      s.rotation.y += dt * s.userData.speed * 0.8;
+      s.position.y = s.userData.baseY + Math.sin(t * 0.8 + s.userData.phase) * 0.25;
+    }
+    floorRing.rotation.z += dt * 0.25;
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.position.x += p.userData.vx;
+      p.position.y += p.userData.vy;
+      p.position.z += p.userData.vz;
+      p.userData.vy -= 0.004;
+      p.rotation.x += p.userData.spin;
+      p.rotation.y += p.userData.spin;
+      p.userData.life -= dt * 1.25;
+      p.material.opacity = Math.max(0, p.userData.life);
+      if (p.userData.life <= 0) {
+        scene.remove(p);
+        p.material.dispose();
+        particles.splice(i, 1);
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  goToStage(0);
+  animate();
+})();
+</script>
+</body>
+</html>
